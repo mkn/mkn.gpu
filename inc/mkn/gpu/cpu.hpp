@@ -39,7 +39,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/gpu/cpu/api.hpp"  // IWYU pragma: export
 #include "mkn/gpu/cpu/cls.hpp"  // IWYU pragma: export
 
+#include <array>
+#include <bit>
 #include <cassert>
+#include <optional>
+#include <type_traits>
 #include <cstring>
 #include <algorithm>
 #include <mutex>

@@ -39,6 +39,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <mutex>
 #include <map>
 #include <stdexcept>
@@ -71,10 +72,10 @@ void fill_async(T* const p, T const val, hipStream_t& stream, Size const size) {
     MKN_GPU_ASSERT(hipMemsetAsync(p, *byte, size * sizeof(T), stream));
     return;
   }
-  if constexpr (sizeof(T) == 2) {
+  if constexpr (sizeof(T) == 2 && detail::no_padding_v<T>) {
     MKN_GPU_ASSERT(hipMemsetD16Async(reinterpret_cast<hipDeviceptr_t>(p),
                                      std::bit_cast<std::uint16_t>(val), size, stream));
-  } else if constexpr (sizeof(T) == 4) {
+  } else if constexpr (sizeof(T) == 4 && detail::no_padding_v<T>) {
     MKN_GPU_ASSERT(hipMemsetD32Async(reinterpret_cast<hipDeviceptr_t>(p),
                                      std::bit_cast<std::int32_t>(val), size, stream));
   } else {
