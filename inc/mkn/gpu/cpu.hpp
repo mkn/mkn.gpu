@@ -39,7 +39,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/gpu/cpu/api.hpp"  // IWYU pragma: export
 #include "mkn/gpu/cpu/cls.hpp"  // IWYU pragma: export
 
+#include <array>
+#include <bit>
 #include <cassert>
+#include <optional>
+#include <type_traits>
 #include <cstring>
 #include <algorithm>
 #include <mutex>
@@ -49,6 +53,16 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdint>
 
 namespace MKN_GPU_NS {
+
+template <typename T, typename Size>
+void fill_async(T* const p, T const val, auto& /*stream*/, Size const size) {
+  std::fill_n(p, size, val);
+}
+
+template <typename T, typename Size = std::size_t>
+void fill_async(T* const p, T const val, Size const size = 1) {
+  std::fill_n(p, size, val);
+}
 
 template <typename Container, typename T>
 void fill(Container& c, size_t const size, T const val) {

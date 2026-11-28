@@ -41,6 +41,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 //
 
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
 #include <mutex>
 #include <map>
 #include <stdexcept>
@@ -56,9 +62,32 @@ __global__ void _vector_fill(T* a, V t, std::size_t s) {
   if (auto i = mkn::gpu::cuda::idx(); i < s) a[i] = t;
 }
 
+// size values from p set to val, queued on stream (nothing waits): a byte memset when every byte of
+//  val is the same (0 of any type, any 1 byte type), else a kernel. T trivially copyable
+template <typename T, typename Size>
+void fill_async(T* const p, T const val, cudaStream_t& stream, Size const size) {
+  KLOG(TRC);
+  if (size == 0) return;
+  if (auto const byte = detail::repeated_byte(val)) {
+    MKN_GPU_ASSERT(cudaMemsetAsync(p, *byte, size * sizeof(T), stream));
+    return;
+  }
+  GLauncher launcher{static_cast<std::size_t>(size)};
+  launcher.s = stream;
+  launcher(_vector_fill<T, T>, p, val, static_cast<std::size_t>(size));
+}
+
+// as above on the default stream: p ready after a sync, or for anything later on the default stream
+template <typename T, typename Size = std::size_t>
+void fill_async(T* const p, T const val, Size const size = 1) {
+  cudaStream_t stream = 0;
+  fill_async(p, val, stream, size);
+}
+
 template <typename Container, typename T>
 void fill(Container& c, size_t size, T val) {
-  GLauncher{size}(_vector_fill<typename Container::value_type, T>, c.data(), val, size).sync();
+  fill_async(c.data(), static_cast<typename Container::value_type>(val), size);
+  sync();
 }
 
 template <typename Container, typename T>

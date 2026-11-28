@@ -86,6 +86,26 @@ void inline fit_shared(void const* const f, std::size_t const bytes) {
   it->second = bytes;
 }
 
+// no padding bytes in T's objects, their bytes can be read: float / double have several
+//  representations of some values (so no unique representations) but no padding
+template <typename T>
+bool constexpr inline no_padding_v = std::has_unique_object_representations_v<T> ||
+                                     std::is_same_v<T, float> || std::is_same_v<T, double>;
+
+// the byte val is made of if all its bytes are the same (a byte memset sets it), e.g. any 0. Types
+//  that may have padding never are: their padding bytes are indeterminate
+template <typename T>
+std::optional<unsigned char> repeated_byte(T const& val) {
+  if constexpr (!no_padding_v<T>) {
+    return std::nullopt;
+  } else {
+    auto const bytes = std::bit_cast<std::array<unsigned char, sizeof(T)>>(val);
+    for (auto const b : bytes)
+      if (b != bytes[0]) return std::nullopt;
+    return bytes[0];
+  }
+}
+
 }  // namespace detail
 
 // most threads per block a launch of kernel can use, queried once per kernel on the device that
