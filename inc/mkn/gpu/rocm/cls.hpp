@@ -38,6 +38,45 @@ struct Stream {
   hipStream_t stream;
 };
 
+// a point on a stream to time between: made once, recorded with () (the default stream, or a
+//  given one), b - a the milliseconds from a to b (b waited for)
+struct Event {
+  Event() { MKN_GPU_ASSERT(hipEventCreate(&event)); }
+  ~Event() { MKN_GPU_ASSERT(hipEventDestroy(event)); }
+  Event(Event const&) = delete;
+  Event& operator=(Event const&) = delete;
+
+  Event& operator()() {
+    MKN_GPU_ASSERT(hipEventRecord(event, 0));
+    return *this;
+  }
+  Event& operator()(Stream& stream) {
+    MKN_GPU_ASSERT(hipEventRecord(event, stream()));
+    return *this;
+  }
+
+  Event const& sync() const {
+    MKN_GPU_ASSERT(hipEventSynchronize(event));
+    return *this;
+  }
+  // not ready: false; done: true; a failure (an earlier launch's too) as any other call's
+  bool finished() const {
+    auto const result = hipEventQuery(event);
+    if (result == hipErrorNotReady) return false;
+    MKN_GPU_ASSERT(result);
+    return true;
+  }
+
+  float operator-(Event const& that) const {
+    sync();
+    float ms = 0;
+    MKN_GPU_ASSERT(hipEventElapsedTime(&ms, that.event, event));
+    return ms;
+  }
+
+  hipEvent_t event;
+};
+
 //
 
 struct StreamEvent {
