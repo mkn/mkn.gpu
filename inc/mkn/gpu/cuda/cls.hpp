@@ -59,7 +59,13 @@ struct Event {
     MKN_GPU_ASSERT(cudaEventSynchronize(event));
     return *this;
   }
-  bool finished() const { return cudaEventQuery(event) == cudaSuccess; }
+  // not ready: false; done: true; a failure (an earlier launch's too) as any other call's
+  bool finished() const {
+    auto const result = cudaEventQuery(event);
+    if (result == cudaErrorNotReady) return false;
+    MKN_GPU_ASSERT(result);
+    return true;
+  }
 
   float operator-(Event const& that) const {
     sync();

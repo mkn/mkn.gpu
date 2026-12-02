@@ -59,7 +59,13 @@ struct Event {
     MKN_GPU_ASSERT(hipEventSynchronize(event));
     return *this;
   }
-  bool finished() const { return hipEventQuery(event) == hipSuccess; }
+  // not ready: false; done: true; a failure (an earlier launch's too) as any other call's
+  bool finished() const {
+    auto const result = hipEventQuery(event);
+    if (result == hipErrorNotReady) return false;
+    MKN_GPU_ASSERT(result);
+    return true;
+  }
 
   float operator-(Event const& that) const {
     sync();
