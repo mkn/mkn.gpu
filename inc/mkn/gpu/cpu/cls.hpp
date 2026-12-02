@@ -17,6 +17,7 @@
 #include <memory>
 #include <utility>
 #include <vector>
+#include <chrono>
 #include <functional>
 #include <type_traits>
 
@@ -30,6 +31,29 @@ struct Stream {
   void sync() {}
 
   std::size_t stream = 0;
+};
+
+// a point in time to time between, as the device backends' Event: recorded with (), b - a the
+//  milliseconds from a to b
+struct Event {
+  Event() = default;
+  Event(Event const&) = delete;
+  Event& operator=(Event const&) = delete;
+
+  Event& operator()() {
+    at = std::chrono::steady_clock::now();
+    return *this;
+  }
+  Event& operator()(Stream& /*stream*/) { return (*this)(); }
+
+  Event const& sync() const { return *this; }
+  bool finished() const { return true; }
+
+  float operator-(Event const& that) const {
+    return std::chrono::duration<float, std::milli>(at - that.at).count();
+  }
+
+  std::chrono::steady_clock::time_point at{};
 };
 
 struct StreamEvent {
