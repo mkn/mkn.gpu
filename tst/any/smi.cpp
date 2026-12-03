@@ -51,8 +51,19 @@ void check_state() {
   show("memory utilisation", s.memory_utilisation, "%");
 }
 
+// AMD SMI's unavailable power values skipped: current first, else the average, else none
+void check_power_selection() {
+  using detail::power_w;
+  MKN_KUL_TEST_CHECK(power_w(30, 20) == 30., "current first");
+  MKN_KUL_TEST_CHECK(power_w(65535, 20) == 20., "0xFFFF current: the average");
+  MKN_KUL_TEST_CHECK(power_w(0xFFFFFFFFu, 20) == 20., "0xFFFFFFFF current: the average");
+  MKN_KUL_TEST_CHECK(power_w(0, 20) == 20., "no current: the average");
+  MKN_KUL_TEST_CHECK(!power_w(0, 65535), "neither: none");
+}
+
 int main() {
   KOUT(NON) << __FILE__;
+  check_power_selection();
   check_memory();
   check_state();
 }

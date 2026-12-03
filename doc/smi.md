@@ -26,6 +26,9 @@ No link dependency: a build without the header, or a run without the library or 
 `memory()` falls back to the runtime's `cudaMemGetInfo` / `hipMemGetInfo` (which needs a context on
 the device: the vendor libraries do not, and see every process's use).
 
+A CUDA device that is a MIG instance (its GPU in MIG mode) gets its memory from the runtime: the PCI
+match is the parent GPU, whose memory is not the instance's; its other values are the GPU's.
+
 `memory()` is what the device allocates from: VRAM, on an integrated AMD device (an APU) the GTT,
 the system memory it maps (its VRAM a small carve out: 2 GiB on a gfx1036, beside 30 GiB of GTT
 that HIP allocates from).

@@ -113,6 +113,17 @@ struct SharedLibrary {
   void* handle;
 };
 
+// watts from AMD SMI's current then average socket power: 0, 0xFFFF and 0xFFFFFFFF are its
+//  "unavailable" (a successful query can return them), none when neither is a value
+inline std::optional<double> power_w(std::uint32_t const current, std::uint32_t const average) {
+  auto const value = [](std::uint32_t const w) {
+    return w != 0 and w != 0xFFFFu and w != 0xFFFFFFFFu;
+  };
+  if (value(current)) return current;
+  if (value(average)) return average;
+  return std::nullopt;
+}
+
 // MemAvailable / MemTotal (kB) from /proc/meminfo
 inline std::optional<Memory> host_memory() {
   std::ifstream meminfo{"/proc/meminfo"};
@@ -166,6 +177,8 @@ struct Nvml {
   using Temperature_t = nvmlReturn_t(nvmlDevice_t, unsigned int /*sensor*/, unsigned int*);
   using Power_t = nvmlReturn_t(nvmlDevice_t, unsigned int*);
   using Utilization_t = nvmlReturn_t(nvmlDevice_t, nvmlUtilization_t*);
+  using MigMode_t = nvmlReturn_t(nvmlDevice_t, unsigned int* /*current*/,
+                                 unsigned int* /*pending*/);
 
   Nvml() {
     auto* const init = lib.function<Init_t>("nvmlInit_v2");
@@ -205,6 +218,15 @@ struct Nvml {
   Temperature_t* temperature = lib.function<Temperature_t>("nvmlDeviceGetTemperature");
   Power_t* power = lib.function<Power_t>("nvmlDeviceGetPowerUsage");
   Utilization_t* utilization = lib.function<Utilization_t>("nvmlDeviceGetUtilizationRates");
+  MigMode_t* mig_mode = lib.function<MigMode_t>("nvmlDeviceGetMigMode");
+
+  // a GPU in MIG mode: its CUDA devices are instances, the PCI match the parent GPU, whose memory
+  // is
+  //  not an instance's
+  bool mig(nvmlDevice_t const handle) const {
+    unsigned int current = 0, pending = 0;
+    return mig_mode and mig_mode(handle, &current, &pending) == NVML_SUCCESS and current == 1;
+  }
 };
 #endif  // MKN_GPU_SMI_NVML
 
@@ -288,7 +310,7 @@ namespace mkn::gpu {
 inline std::optional<Memory> memory(std::size_t const dev = 0) {
 #if MKN_GPU_SMI_NVML
   auto& nvml = detail::Nvml::INSTANCE();
-  if (auto const handle = nvml.device(dev); handle and nvml.memory_info) {
+  if (auto const handle = nvml.device(dev); handle and nvml.memory_info and not nvml.mig(*handle)) {
     nvmlMemory_t m{};
     if (nvml.memory_info(*handle, &m) == NVML_SUCCESS) return Memory{m.free, m.total};
   }
@@ -352,8 +374,7 @@ inline DeviceState state(std::size_t const dev = 0) {
   if (amdsmi_power_info_t p{};
       smi.power_info and smi.power_info(*handle, &p) == AMDSMI_STATUS_SUCCESS) {
     // the current socket power where reported (MI300+), else the average (W)
-    auto const w = p.current_socket_power ? p.current_socket_power : p.average_socket_power;
-    if (w) out.power = w;
+    out.power = detail::power_w(p.current_socket_power, p.average_socket_power);
   }
   if (amdsmi_engine_usage_t a{};
       smi.activity and smi.activity(*handle, &a) == AMDSMI_STATUS_SUCCESS)
