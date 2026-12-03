@@ -29,8 +29,8 @@ void check_memory() {
 void check_state() {
   auto const s = state(0);
   MKN_KUL_TEST_CHECK(s.memory.has_value() == memory(0).has_value(), "state's memory as memory()");
-  if (s.sm_clock) MKN_KUL_TEST_CHECK(*s.sm_clock > 0, "sm clock");
-  if (s.memory_clock) MKN_KUL_TEST_CHECK(*s.memory_clock > 0, "memory clock");
+  if (s.sm_clock) MKN_KUL_TEST_CHECK(*s.sm_clock < 0xFFFF, "sm clock");  // 0: an idle device
+  if (s.memory_clock) MKN_KUL_TEST_CHECK(*s.memory_clock < 0xFFFF, "memory clock");
   if (s.temperature) MKN_KUL_TEST_CHECK(*s.temperature > 0 and *s.temperature < 150, "temperature");
   if (s.power) MKN_KUL_TEST_CHECK(*s.power >= 0, "power");
   if (s.utilisation) MKN_KUL_TEST_CHECK(*s.utilisation <= 100, "utilisation");
@@ -61,9 +61,21 @@ void check_power_selection() {
   MKN_KUL_TEST_CHECK(!power_w(0, 65535), "neither: none");
 }
 
+// AMD SMI's other readings: the unavailable markers none, each value on its own
+void check_readings() {
+  using detail::amd_percent;
+  using detail::amd_reading;
+  MKN_KUL_TEST_CHECK(amd_reading(2100) == 2100u, "a clock");
+  MKN_KUL_TEST_CHECK(amd_reading(0) == 0u, "0 MHz: a reading (idle)");
+  MKN_KUL_TEST_CHECK(!amd_reading(0xFFFF) and !amd_reading(0xFFFFFFFFu), "unavailable: none");
+  MKN_KUL_TEST_CHECK(amd_percent(0) == 0u and amd_percent(100) == 100u, "0 and 100 %");
+  MKN_KUL_TEST_CHECK(!amd_percent(101) and !amd_percent(0xFFFF), "past 100 or unavailable: none");
+}
+
 int main() {
   KOUT(NON) << __FILE__;
   check_power_selection();
+  check_readings();
   check_memory();
   check_state();
 }

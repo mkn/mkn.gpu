@@ -113,14 +113,25 @@ struct SharedLibrary {
   void* handle;
 };
 
-// watts from AMD SMI's current then average socket power: 0, 0xFFFF and 0xFFFFFFFF are its
-//  "unavailable" (a successful query can return them), none when neither is a value
+// an AMD SMI reading: 0xFFFF and 0xFFFFFFFF are its "unavailable", which a successful query can
+//  return (fields copied from the 16 bit metrics table)
+inline std::optional<std::uint32_t> amd_reading(std::uint32_t const v) {
+  if (v == 0xFFFFu or v == 0xFFFFFFFFu) return std::nullopt;
+  return v;
+}
+
+// a percentage reading: an AMD SMI reading no more than 100
+inline std::optional<std::uint32_t> amd_percent(std::uint32_t const v) {
+  auto const r = amd_reading(v);
+  if (r and *r <= 100) return r;
+  return std::nullopt;
+}
+
+// watts from AMD SMI's current then average socket power, 0 not a reading either: none when
+//  neither is one
 inline std::optional<double> power_w(std::uint32_t const current, std::uint32_t const average) {
-  auto const value = [](std::uint32_t const w) {
-    return w != 0 and w != 0xFFFFu and w != 0xFFFFFFFFu;
-  };
-  if (value(current)) return current;
-  if (value(average)) return average;
+  for (auto const w : {current, average})
+    if (auto const r = amd_reading(w); r and *r != 0) return *r;
   return std::nullopt;
 }
 
@@ -363,10 +374,10 @@ inline DeviceState state(std::size_t const dev = 0) {
   if (not handle) return out;
   if (amdsmi_clk_info_t clk{}; smi.clock_info and smi.clock_info(*handle, AMDSMI_CLK_TYPE_GFX,
                                                                  &clk) == AMDSMI_STATUS_SUCCESS)
-    out.sm_clock = clk.clk;
+    out.sm_clock = detail::amd_reading(clk.clk);
   if (amdsmi_clk_info_t clk{}; smi.clock_info and smi.clock_info(*handle, AMDSMI_CLK_TYPE_MEM,
                                                                  &clk) == AMDSMI_STATUS_SUCCESS)
-    out.memory_clock = clk.clk;
+    out.memory_clock = detail::amd_reading(clk.clk);
   if (std::int64_t t = 0;
       smi.temperature and smi.temperature(*handle, AMDSMI_TEMPERATURE_TYPE_EDGE,
                                           AMDSMI_TEMP_CURRENT, &t) == AMDSMI_STATUS_SUCCESS)
@@ -378,7 +389,8 @@ inline DeviceState state(std::size_t const dev = 0) {
   }
   if (amdsmi_engine_usage_t a{};
       smi.activity and smi.activity(*handle, &a) == AMDSMI_STATUS_SUCCESS)
-    out.utilisation = a.gfx_activity, out.memory_utilisation = a.umc_activity;
+    out.utilisation = detail::amd_percent(a.gfx_activity),
+    out.memory_utilisation = detail::amd_percent(a.umc_activity);
 #else
   (void)dev;
 #endif
