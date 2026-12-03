@@ -1,0 +1,58 @@
+// smi.hpp: every call returns; what a device reports is sane (free <= total, temperatures,
+//  utilisation in range), printed beside the runtime's view
+
+#include "mkn/gpu.hpp"
+#include "mkn/gpu/smi.hpp"
+#include "mkn/kul/log.hpp"
+#include "mkn/kul/test.hpp"
+
+#include <cstddef>
+#include <cstdio>
+
+MKN_KUL_TEST_DECLARE();
+
+using namespace mkn::gpu;
+
+void check_memory() {
+  auto const m = memory(0);
+  MKN_KUL_TEST_CHECK(m.has_value(), "memory reported");
+  if (!m) return;
+  MKN_KUL_TEST_CHECK(m->total > 0, "total > 0");
+  MKN_KUL_TEST_CHECK(m->free <= m->total, "free <= total");
+  std::printf("memory: free %zu MiB, used %zu MiB, total %zu MiB\n", m->free >> 20, m->used() >> 20,
+              m->total >> 20);
+#if !MKN_GPU_CPU
+  std::printf("  totalGlobalMem %zu MiB\n", getDeviceProperties().totalGlobalMem >> 20);
+#endif
+}
+
+void check_state() {
+  auto const s = state(0);
+  MKN_KUL_TEST_CHECK(s.memory.has_value() == memory(0).has_value(), "state's memory as memory()");
+  if (s.sm_clock) MKN_KUL_TEST_CHECK(*s.sm_clock > 0, "sm clock");
+  if (s.memory_clock) MKN_KUL_TEST_CHECK(*s.memory_clock > 0, "memory clock");
+  if (s.temperature) MKN_KUL_TEST_CHECK(*s.temperature > 0 and *s.temperature < 150, "temperature");
+  if (s.power) MKN_KUL_TEST_CHECK(*s.power >= 0, "power");
+  if (s.utilisation) MKN_KUL_TEST_CHECK(*s.utilisation <= 100, "utilisation");
+  if (s.memory_utilisation) MKN_KUL_TEST_CHECK(*s.memory_utilisation <= 100, "memory utilisation");
+  auto const show = [](char const* name, auto const& v, char const* unit) {
+    if (v)
+      std::printf("  %s %g %s\n", name, static_cast<double>(*v), unit);
+    else
+      std::printf("  %s -\n", name);
+  };
+  std::printf("state:\n");
+  show("sm clock", s.sm_clock, "MHz");
+  show("memory clock", s.memory_clock, "MHz");
+  show("throttle reasons", s.throttle_reasons, "");
+  show("temperature", s.temperature, "C");
+  show("power", s.power, "W");
+  show("utilisation", s.utilisation, "%");
+  show("memory utilisation", s.memory_utilisation, "%");
+}
+
+int main() {
+  KOUT(NON) << __FILE__;
+  check_memory();
+  check_state();
+}
