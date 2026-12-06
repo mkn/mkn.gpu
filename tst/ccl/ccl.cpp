@@ -115,21 +115,69 @@ void on_stream(ccl::Communicator& comm, Checks& check) {
 }
 
 // rank 0's id to every rank through shared, as MPI_Bcast would
-void rank(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks& check) {
-#if !MKN_GPU_CPU
-  setDevice(r);
-#endif
-  auto comm = ccl::Communicator::from(r, RANKS, [&](void* const bytes, std::size_t const n) {
+ccl::Communicator join(int const r, ccl::UniqueId& shared, std::barrier<>& sync) {
+  return ccl::Communicator::from(r, RANKS, [&](void* const bytes, std::size_t const n) {
     if (r == 0) std::memcpy(shared.bytes.data(), bytes, n);
     sync.arrive_and_wait();
     if (r != 0) std::memcpy(bytes, shared.bytes.data(), n);
   });
+}
+
+// a blocking call in a Group nested in another communicator's is done when the outer one ends
+void nested(ccl::Communicator& outer, ccl::Communicator& inner, Checks& check) {
+  std::vector<std::int32_t> h(1 << 20, 1);
+  DeviceMem<std::int32_t> a(h), b(h);
+  {
+    ccl::Group const go{outer};
+    {
+      ccl::Group const gi{inner};
+      inner.allreduce(b.data(), b.data(), h.size(), ccl::Op::sum);
+    }
+    outer.allreduce(a.data(), a.data(), h.size(), ccl::Op::sum);
+  }
+  bool ok = true;
+  for (auto const v : host(a)) ok = ok and v == outer.size();
+  for (auto const v : host(b)) ok = ok and v == inner.size();
+  check(ok, "nested groups");
+}
+
+#if MKN_GPU_CPU
+// rank 0 sends and is gone before rank 1 joins: the message waits
+void late_join(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks& check) {
+  if (r == 0) shared = ccl::unique_id();
+  sync.arrive_and_wait();
+  auto const id = shared;
+  std::int32_t const sent = 7;
+  std::int32_t got = 0;
+  if (r == 0) {
+    ccl::Communicator comm{id, r, RANKS};
+    comm.send(&sent, 1, 1);
+  }
+  sync.arrive_and_wait();
+  if (r != 0) {
+    ccl::Communicator comm{id, r, RANKS};
+    if (r == 1) comm.recv(&got, 1, 0);
+  }
+  if (r == 1) check(got == sent, "late join");
+}
+#endif
+
+void rank(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks& check) {
+#if !MKN_GPU_CPU
+  setDevice(r);
+#endif
+  auto comm = join(r, shared, sync);
   check(comm.rank() == r and comm.size() == RANKS, "rank / size");
   allreduce(comm, check);
   bcast(comm, check);
   allgather(comm, check);
   ring(comm, check);
   on_stream(comm, check);
+  auto other = join(r, shared, sync);
+  nested(comm, other, check);
+#if MKN_GPU_CPU
+  late_join(r, shared, sync, check);
+#endif
 }
 
 }  // namespace

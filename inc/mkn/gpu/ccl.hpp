@@ -65,6 +65,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace mkn::gpu::ccl {
 
+using Stream = MKN_GPU_NS::Stream;  // MKN_GPU_FN_PER_NS: the backend's
+
 // NCCL's ncclRedOp_t values
 enum class Op : int { sum = 0, prod = 1, max = 2, min = 3 };
 
@@ -137,8 +139,8 @@ class Communicator {
   void done_();  // a blocking call's end: now, or at its group's
 
   int rank_, size_;
-  int groups_ = 0;
 #if MKN_GPU_CPU
+  int groups_ = 0;
   struct Recv {
     void* buf;
     std::size_t bytes;
@@ -156,7 +158,9 @@ class Communicator {
 };
 
 // a scope whose calls go together (ncclGroupStart / ncclGroupEnd), its blocking calls done when
-//  it ends
+//  the outermost Group ends (nested Groups of other communicators included). A Group left by an
+//  exception leaves its communicator unusable, as MPI's after an error: its peers' exchange is
+//  half done
 class Group {
  public:
   explicit Group(Communicator& comm);
@@ -165,7 +169,7 @@ class Group {
   Group& operator=(Group const&) = delete;
 
  private:
-  Communicator& comm_;
+  [[maybe_unused]] Communicator& comm_;  // the CPU backend's deferred receives
   int const exceptions_ = std::uncaught_exceptions();
 };
 
@@ -192,6 +196,7 @@ struct World {
   }
 
   int const size;
+  int joined = 0;  // the registry's: it holds the world until all have
   std::mutex m;
   std::condition_variable cv;
   int arrived = 0;
@@ -209,11 +214,12 @@ T combine(T const a, T const b, Op const op);
 template <typename T>
 T load(std::byte const* p, std::size_t i);
 
-// ids name worlds (a process-wide count), a world lives while a communicator of it does
+// ids name worlds (a process-wide count); a world is held here until each rank has joined (what
+//  an early rank sends outlives it), then by its communicators
 struct Worlds {
   std::mutex m;
   std::uint64_t made = 0;
-  std::map<std::uint64_t, std::weak_ptr<World>> of;
+  std::map<std::uint64_t, std::shared_ptr<World>> of;
 };
 inline Worlds& worlds() {
   static Worlds w;
@@ -242,11 +248,12 @@ inline Communicator::Communicator(UniqueId const& id, int const rank, int const 
   std::memcpy(&key, id.bytes.data(), sizeof key);
   auto& w = detail::worlds();
   std::lock_guard const l{w.m};
-  auto& weak = w.of[key];
-  world_ = weak.lock();
-  if (!world_) weak = world_ = std::make_shared<World>(size);
-  if (world_->size != size)
+  auto const it = w.of.try_emplace(key, nullptr).first;
+  if (!it->second) it->second = std::make_shared<World>(size);
+  if (it->second->size != size)
     throw std::invalid_argument("mkn.gpu ccl: an id's ranks disagree on its size");
+  world_ = it->second;
+  if (++world_->joined == size) w.of.erase(it);
 }
 
 inline Communicator::~Communicator() = default;
@@ -418,6 +425,17 @@ constexpr ncclDataType_t data_type() {
 
 inline ncclRedOp_t red_op(Op const op) { return static_cast<ncclRedOp_t>(op); }
 
+// NCCL's groups are the thread's, launched at the outermost ncclGroupEnd: blocking calls in them
+//  wait there, whatever communicator's Group that is
+struct Groups {
+  int depth = 0;
+  std::vector<Communicator*> waits;
+};
+inline Groups& groups() {
+  thread_local Groups g;
+  return g;
+}
+
 inline void check(ncclResult_t const result, char const* const what) {
   if (result != ncclSuccess)
     throw std::runtime_error(std::string{"mkn.gpu ccl: "} + what + ": " +
@@ -451,10 +469,13 @@ inline Communicator::~Communicator() {
 }
 
 inline void Communicator::done_() {
-  if (groups_)
-    waits_ = true;
-  else
+  auto& g = detail::groups();
+  if (!g.depth)
     stream_.sync();
+  else if (!waits_) {
+    waits_ = true;
+    g.waits.push_back(this);
+  }
 }
 
 template <Element T>
@@ -514,18 +535,21 @@ void Communicator::recv(T* buf, std::size_t const count, int const source) {
 
 inline Group::Group(Communicator& comm) : comm_{comm} {
   detail::check(ncclGroupStart(), "ncclGroupStart");
-  ++comm_.groups_;
+  ++detail::groups().depth;
 }
 
 inline Group::~Group() noexcept(false) {
-  --comm_.groups_;
+  auto& g = detail::groups();
   auto const result = ncclGroupEnd();
+  std::vector<Communicator*> waits;
+  if (--g.depth == 0) {
+    waits = std::move(g.waits);
+    g.waits.clear();
+    for (auto* const c : waits) c->waits_ = false;
+  }
   if (std::uncaught_exceptions() > exceptions_) return;  // unwinding: its peers may be gone
   detail::check(result, "ncclGroupEnd");
-  if (comm_.groups_ == 0 and comm_.waits_) {
-    comm_.waits_ = false;
-    comm_.stream_.sync();
-  }
+  for (auto* const c : waits) c->stream_.sync();
 }
 
 }  // namespace mkn::gpu::ccl
