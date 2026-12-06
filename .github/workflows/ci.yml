@@ -112,6 +112,17 @@ jobs:
           KLOG=3 vgpu run ./mkn clean build test run -dtp cuda -x res/mkn/nvcc \
             -a "-arch=sm_90 -O3" -l "-cudart shared"
 
+      # ccl.hpp on NCCL: the runner has none, its wheel's headers and library
+      - name: ccl (nvcc, NCCL)
+        if: matrix.cc == 'nvcc'
+        run: |
+          python3 -m pip download -q --no-deps --only-binary=:all: -d nccl nvidia-nccl-cu12
+          python3 -m zipfile -e nccl/*.whl nccl
+          N=$PWD/nccl/nvidia/nccl
+          ln -sf libnccl.so.2 $N/lib/libnccl.so
+          LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} KLOG=3 vgpu run ./mkn clean build test \
+            -dtp cuda_ccl -x res/mkn/nvcc -a "-arch=sm_90 -O3 -I$N/include" -l "-cudart shared -L$N/lib"
+
       # clang_cuda.yaml defaults to sm_120, which needs CUDA >= 12.8. clang 18, the runner's
       #  default, fails on libstdc++ 14's __float128 in device code, clang 19 does not.
       #  clang_cuda.yaml links -lcudart, the shared cudart the simulator needs. mkn.env.automatic
