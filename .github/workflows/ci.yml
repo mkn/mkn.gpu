@@ -120,8 +120,11 @@ jobs:
           python3 -m zipfile -e nccl/*.whl nccl
           N=$PWD/nccl/nvidia/nccl
           ln -sf libnccl.so.2 $N/lib/libnccl.so
-          LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} KLOG=3 vgpu run ./mkn clean build test \
-            -dtp cuda_ccl -x res/mkn/nvcc -a "-arch=sm_90 -O3 -I$N/include" -l "-cudart shared -L$N/lib"
+          KLOG=3 ./mkn clean build -dtp cuda_ccl -x res/mkn/nvcc -a "-arch=sm_90 -O3 -I$N/include" \
+            -l "-cudart shared -L$N/lib"
+          for t in bin/cuda_ccl/test/*; do
+            LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} NCCL_DEBUG=INFO vgpu run "$t"
+          done
 
       # clang_cuda.yaml defaults to sm_120, which needs CUDA >= 12.8. clang 18, the runner's
       #  default, fails on libstdc++ 14's __float128 in device code, clang 19 does not.
