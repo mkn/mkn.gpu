@@ -180,6 +180,23 @@ void nested(ccl::Communicator& outer, ccl::Communicator& inner, Checks& check) {
   check(ok, "nested groups");
 }
 
+// a receive in an inner Group, its send after that Group ends: both done at the outermost's end
+void across_groups(ccl::Communicator& outer, ccl::Communicator& inner, Checks& check) {
+  std::size_t constexpr n = 3;
+  int const r = inner.rank(), size = inner.size();
+  std::vector<double> h(n, r + 1.);
+  DeviceMem<double> send(h), recv(n);
+  {
+    ccl::Group const go{outer};
+    {
+      ccl::Group const gi{inner};
+      inner.recv(recv.data(), n, (r + size - 1) % size);
+    }
+    inner.send(send.data(), n, (r + 1) % size);
+  }
+  for (auto const v : host(recv)) check(v == (r + size - 1) % size + 1., "across groups");
+}
+
 #if MKN_GPU_CPU
 // rank 0 sends and is gone before rank 1 joins: the message waits (CPU backend's registry; NCCL's
 //  init is collective)
@@ -213,6 +230,7 @@ void rank(int const r, std::size_t const device, Share& share, Checks& check) {
   on_stream(comm, check);
   auto other = join(r, share);
   nested(comm, other, check);
+  across_groups(comm, other, check);
 #if MKN_GPU_CPU
   late_join(r, *share.shared, *share.sync, check);
 #endif

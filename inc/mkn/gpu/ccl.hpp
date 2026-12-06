@@ -140,16 +140,9 @@ class Communicator {
 
   int rank_, size_;
 #if MKN_GPU_CPU
-  int groups_ = 0;
-  struct Recv {
-    void* buf;
-    std::size_t bytes;
-    int source;
-  };
   void recv_(void* buf, std::size_t bytes, int source);
 
   std::shared_ptr<World> world_;
-  std::vector<Recv> deferred_;  // a group's receives, after its sends
 #else
   ncclComm_t comm_ = nullptr;
   Stream stream_;  // the blocking calls'
@@ -163,13 +156,13 @@ class Communicator {
 //  half done
 class Group {
  public:
+  // comm's calls (NCCL's group is the thread's: any communicator's go together)
   explicit Group(Communicator& comm);
   ~Group() noexcept(false);
   Group(Group const&) = delete;
   Group& operator=(Group const&) = delete;
 
  private:
-  [[maybe_unused]] Communicator& comm_;  // the CPU backend's deferred receives
   int const exceptions_ = std::uncaught_exceptions();
 };
 
@@ -224,6 +217,22 @@ struct Worlds {
 inline Worlds& worlds() {
   static Worlds w;
   return w;
+}
+
+// the thread's groups, as NCCL's: receives wait until the outermost ends, after every send in it
+struct Groups {
+  struct Recv {
+    Communicator* comm;
+    void* buf;
+    std::size_t bytes;
+    int source;
+  };
+  int depth = 0;
+  std::vector<Recv> deferred;
+};
+inline Groups& groups() {
+  thread_local Groups g;
+  return g;
 }
 
 }  // namespace mkn::gpu::ccl::detail
@@ -324,8 +333,8 @@ void Communicator::send(T const* buf, std::size_t const count, int const dest, S
 
 template <Element T>
 void Communicator::recv(T* buf, std::size_t const count, int const source) {
-  if (groups_)  // its sends first: theirs may wait on ours
-    deferred_.push_back({buf, count * sizeof(T), source});
+  if (auto& g = detail::groups(); g.depth)  // its sends first: theirs may wait on ours
+    g.deferred.push_back({this, buf, count * sizeof(T), source});
   else
     recv_(buf, count * sizeof(T), source);
 }
@@ -348,14 +357,15 @@ inline void Communicator::recv_(void* const buf, std::size_t const bytes, int co
   if (bytes) std::memcpy(buf, msg.data(), bytes);
 }
 
-inline Group::Group(Communicator& comm) : comm_{comm} { ++comm_.groups_; }
+inline Group::Group(Communicator&) { ++detail::groups().depth; }
 
 inline Group::~Group() noexcept(false) {
-  if (--comm_.groups_) return;
-  auto const deferred = std::move(comm_.deferred_);
-  comm_.deferred_.clear();
+  auto& g = detail::groups();
+  if (--g.depth) return;
+  auto const deferred = std::move(g.deferred);
+  g.deferred.clear();
   if (std::uncaught_exceptions() > exceptions_) return;  // unwinding: its peers may be gone
-  for (auto const& r : deferred) comm_.recv_(r.buf, r.bytes, r.source);
+  for (auto const& r : deferred) r.comm->recv_(r.buf, r.bytes, r.source);
 }
 
 inline void World::barrier() {
@@ -533,7 +543,7 @@ void Communicator::recv(T* buf, std::size_t const count, int const source) {
   done_();
 }
 
-inline Group::Group(Communicator& comm) : comm_{comm} {
+inline Group::Group(Communicator&) {
   detail::check(ncclGroupStart(), "ncclGroupStart");
   ++detail::groups().depth;
 }
