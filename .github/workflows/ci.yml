@@ -122,8 +122,13 @@ jobs:
           ln -sf libnccl.so.2 $N/lib/libnccl.so
           KLOG=3 ./mkn clean build -dtp cuda_ccl -x res/mkn/nvcc -a "-arch=sm_90 -O3 -I$N/include" \
             -l "-cudart shared -L$N/lib"
+          sudo apt-get install -y -qq --no-install-recommends openmpi-bin
+          export LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} NCCL_DEBUG=INFO
           for t in bin/cuda_ccl/test/*; do
-            LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} NCCL_DEBUG=INFO vgpu run "$t"
+            vgpu run "$t"  # ranks as threads, one per device
+            # ranks as processes, sharing the id through files ccl_id.*
+            rm -f ccl_id.*
+            vgpu run mpirun -n 2 "$t" ccl_id
           done
 
       # clang_cuda.yaml defaults to sm_120, which needs CUDA >= 12.8. clang 18, the runner's

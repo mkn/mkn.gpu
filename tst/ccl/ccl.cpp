@@ -5,11 +5,18 @@
 #include "mkn/gpu/ccl.hpp"
 #include "mkn/kul/test.hpp"
 
+#include <algorithm>
 #include <barrier>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,11 +27,47 @@ using namespace mkn::gpu;
 
 namespace {
 
-#if MKN_GPU_CPU
-int constexpr RANKS = 4;
-#else
-int constexpr RANKS = 1;
+// ranks as threads of this process (GPU builds: one per device, ranks sharing one deadlock: one's
+//  cudaFree waits on the others' collectives), or, GPU builds under mpirun, one per process
+int RANKS = 0;
+
+#if !MKN_GPU_CPU
+// mpirun's rank, size and node local rank, -1 without
+int env_int(std::initializer_list<char const*> const names) {
+  for (auto const* const name : names)
+    if (auto const* const v = std::getenv(name)) return std::atoi(v);
+  return -1;
+}
 #endif
+
+// rank 0's id to every rank, as MPI_Bcast would: through memory and a barrier (threads), or a file
+//  (processes, its name on the command line)
+struct Share {
+  ccl::UniqueId* shared = nullptr;
+  std::barrier<>* sync = nullptr;
+  std::string file;
+  int joins = 0;
+
+  void operator()(int const r, void* const bytes, std::size_t const n) {
+    if (sync) {
+      if (r == 0) std::memcpy(shared->bytes.data(), bytes, n);
+      sync->arrive_and_wait();
+      if (r != 0) std::memcpy(bytes, shared->bytes.data(), n);
+      return;
+    }
+    auto const path = file + "." + std::to_string(joins++);
+    if (r == 0) {  // whole or absent: written aside, renamed
+      std::ofstream{path + ".tmp", std::ios::binary}.write(static_cast<char const*>(bytes),
+                                                           static_cast<std::streamsize>(n));
+      std::filesystem::rename(path + ".tmp", path);
+      return;
+    }
+    while (!std::filesystem::exists(path))
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::ifstream{path, std::ios::binary}.read(static_cast<char*>(bytes),
+                                               static_cast<std::streamsize>(n));
+  }
+};
 
 // a rank's failures, checked on the main thread
 struct Checks {
@@ -114,13 +157,9 @@ void on_stream(ccl::Communicator& comm, Checks& check) {
   for (auto const v : host(d)) check(v == comm.size(), "on a stream");
 }
 
-// rank 0's id to every rank through shared, as MPI_Bcast would
-ccl::Communicator join(int const r, ccl::UniqueId& shared, std::barrier<>& sync) {
-  return ccl::Communicator::from(r, RANKS, [&](void* const bytes, std::size_t const n) {
-    if (r == 0) std::memcpy(shared.bytes.data(), bytes, n);
-    sync.arrive_and_wait();
-    if (r != 0) std::memcpy(bytes, shared.bytes.data(), n);
-  });
+ccl::Communicator join(int const r, Share& share) {
+  return ccl::Communicator::from(
+      r, RANKS, [&](void* const bytes, std::size_t const n) { share(r, bytes, n); });
 }
 
 // a blocking call in a Group nested in another communicator's is done when the outer one ends
@@ -142,7 +181,8 @@ void nested(ccl::Communicator& outer, ccl::Communicator& inner, Checks& check) {
 }
 
 #if MKN_GPU_CPU
-// rank 0 sends and is gone before rank 1 joins: the message waits
+// rank 0 sends and is gone before rank 1 joins: the message waits (CPU backend's registry; NCCL's
+//  init is collective)
 void late_join(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks& check) {
   if (r == 0) shared = ccl::unique_id();
   sync.arrive_and_wait();
@@ -162,36 +202,56 @@ void late_join(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks&
 }
 #endif
 
-void rank(int const r, ccl::UniqueId& shared, std::barrier<>& sync, Checks& check) {
-#if !MKN_GPU_CPU
-  setDevice(r);
-#endif
-  auto comm = join(r, shared, sync);
+void rank(int const r, std::size_t const device, Share& share, Checks& check) {
+  setDevice(device);
+  auto comm = join(r, share);
   check(comm.rank() == r and comm.size() == RANKS, "rank / size");
   allreduce(comm, check);
   bcast(comm, check);
   allgather(comm, check);
   ring(comm, check);
   on_stream(comm, check);
-  auto other = join(r, shared, sync);
+  auto other = join(r, share);
   nested(comm, other, check);
 #if MKN_GPU_CPU
-  late_join(r, shared, sync, check);
+  late_join(r, *share.shared, *share.sync, check);
 #endif
 }
 
 }  // namespace
 
-int main() {
+int main(int const argc, char** const argv) {
   KOUT(NON) << __FILE__;
+
+#if !MKN_GPU_CPU
+  if (auto const r = env_int({"OMPI_COMM_WORLD_RANK", "PMI_RANK"}); r >= 0) {
+    if (argc < 2) throw std::runtime_error("under mpirun: the id's file name, argv[1]");
+    RANKS = env_int({"OMPI_COMM_WORLD_SIZE", "PMI_SIZE"});
+    auto const local = env_int({"OMPI_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID"});
+    Share share{.shared = nullptr, .sync = nullptr, .file = argv[1], .joins = 0};
+    Checks check{r, {}};
+    rank(r, static_cast<std::size_t>(local < 0 ? r : local) % deviceCount(), share, check);
+    for (auto const& f : check.failed) std::printf("%s\n", f.c_str());
+    MKN_KUL_TEST_CHECK(check.failed.empty(), "rank " + std::to_string(r));
+    std::printf("rank %d of %d ranks (processes)\n", r, RANKS);
+    return 0;
+  }
+  RANKS = static_cast<int>(std::min<std::size_t>(4, deviceCount()));
+#else
+  RANKS = 4;
+#endif
+  (void)argc, (void)argv;
 
   ccl::UniqueId shared;
   std::barrier<> sync{RANKS};
+  Share share{.shared = &shared, .sync = &sync, .file = {}, .joins = 0};
   std::vector<Checks> checks;
   for (int r = 0; r < RANKS; ++r) checks.push_back({r, {}});
   std::vector<std::thread> threads;
   for (int r = 0; r < RANKS; ++r)
-    threads.emplace_back([&, r] { rank(r, shared, sync, checks[static_cast<std::size_t>(r)]); });
+    threads.emplace_back([&, r] {
+      rank(r, static_cast<std::size_t>(r), share, checks[static_cast<std::size_t>(r)]);
+    });
   for (auto& t : threads) t.join();
 
   for (auto const& c : checks) {
