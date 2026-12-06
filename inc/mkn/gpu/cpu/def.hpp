@@ -142,6 +142,7 @@ void inline setLimitStackSize(std::size_t const& /*bytes*/) {}
 
 std::size_t inline getDevice() { return 0; }
 void inline setDevice(std::size_t const& /*dev*/) {} /*noop*/
+std::size_t inline deviceCount() { return 1; }
 
 template <typename Size>
 void alloc(void*& p, Size size) {

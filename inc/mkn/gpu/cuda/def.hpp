@@ -165,6 +165,11 @@ std::size_t inline getDevice() {
 }
 
 void inline setDevice(std::size_t const& dev) { MKN_GPU_ASSERT(cudaSetDevice(dev)); }
+std::size_t inline deviceCount() {
+  int n = 0;
+  MKN_GPU_ASSERT(cudaGetDeviceCount(&n));
+  return static_cast<std::size_t>(n);
+}
 
 // the warpSize kernels run at on device dev (see DeviceProperties), cached per thread and device
 std::uint32_t inline warp_size(std::size_t const dev) {

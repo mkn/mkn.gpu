@@ -53,6 +53,20 @@ profile:
   arg: -DMKN_GPU_CPU=1
   test: tst/any/(\w).cpp
         tst/cpu/(\w).cpp
+        tst/ccl/(\w).cpp
+
+# ccl.hpp's tests, with NCCL / RCCL (the cpu profile runs them without)
+- name: cuda_ccl
+  parent: headers
+  arg: -DMKN_GPU_CUDA=1
+  lib: nccl
+  test: tst/ccl/(\w).cpp
+
+- name: rocm_ccl
+  parent: headers
+  arg: -DMKN_GPU_ROCM=1
+  lib: rccl
+  test: tst/ccl/(\w).cpp
 
 # include-what-you-use reports, one per backend, needs iwyu on PATH, see res/iwyu/
 #  mkn clean build -dtOp iwyu_cpu

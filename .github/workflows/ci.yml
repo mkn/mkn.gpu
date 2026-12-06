@@ -125,3 +125,26 @@ jobs:
             -e 's/^property:$/property:\n  mkn.env.automatic: false/' \
             res/mkn/clang_cuda.yaml > res/mkn/clang_cuda_ci.yaml
           KLOG=3 vgpu run ./mkn clean build test run -dtOp cuda -x res/mkn/clang_cuda_ci -W 9
+
+      # ccl.hpp on NCCL: the runner has none, its wheel's headers and library
+      - name: ccl (${{ matrix.cc }}, NCCL)
+        run: |
+          python3 -m pip download -q --no-deps --only-binary=:all: -d nccl nvidia-nccl-cu12
+          python3 -m zipfile -e nccl/*.whl nccl
+          N=$PWD/nccl/nvidia/nccl
+          ln -sf libnccl.so.2 $N/lib/libnccl.so
+          if [ "${{ matrix.cc }}" = nvcc ]; then
+            KLOG=3 ./mkn clean build -dtp cuda_ccl -x res/mkn/nvcc -a "-arch=sm_90 -O3 -I$N/include" \
+              -l "-cudart shared -L$N/lib"
+          else
+            KLOG=3 ./mkn clean build -dtOp cuda_ccl -x res/mkn/clang_cuda_ci -W 9 -a "-I$N/include" \
+              -l "-L$N/lib"
+          fi
+          sudo apt-get install -y -qq --no-install-recommends openmpi-bin
+          export LD_LIBRARY_PATH=$N/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} NCCL_DEBUG=INFO
+          for t in bin/cuda_ccl/test/*; do
+            vgpu run "$t"  # ranks as threads, one per device
+            # ranks as processes, sharing the id through files ccl_id.*
+            rm -f ccl_id.*
+            vgpu run mpirun -n 2 "$t" ccl_id
+          done
