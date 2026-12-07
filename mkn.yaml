@@ -68,6 +68,14 @@ profile:
   lib: rccl
   test: tst/ccl/(\w+).cpp
 
+# AMD GPUs RCCL ships no kernels for (e.g. gfx1036, RDNA2) crash at its first kernel launch: built
+#  and run as gfx1030, their family's (RCCL 2.27.7, ROCm 7.1.1); one GPU, one rank, as RCCL rejects
+#  ranks sharing a device
+- name: rocm_ccl_gfx1030
+  parent: rocm_ccl
+  arg: --offload-arch=gfx1030
+  env: HSA_OVERRIDE_GFX_VERSION=10.3.0
+
 # include-what-you-use reports, one per backend, needs iwyu on PATH, see res/iwyu/
 #  mkn clean build -dtOp iwyu_cpu
 - name: iwyu_cpu
