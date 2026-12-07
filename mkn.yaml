@@ -15,8 +15,8 @@ profile:
 - name: rocm
   parent: headers
   arg: -DMKN_GPU_ROCM=1
-  test: tst/any/(\w).cpp
-        tst/hip/(\w).cpp
+  test: tst/any/(\w+).cpp
+        tst/hip/(\w+).cpp
 
 # AMD APUs (e.g. gfx1036): consecutive kernels on a stream can miss each other's writes, tests run
 #  with HIP's kernel serialization
@@ -24,14 +24,14 @@ profile:
   parent: headers
   arg: -DMKN_GPU_ROCM=1
   env: AMD_SERIALIZE_KERNEL=3
-  test: tst/any/(\w).cpp
-        tst/hip/(\w).cpp
+  test: tst/any/(\w+).cpp
+        tst/hip/(\w+).cpp
 
 - name: cuda
   parent: headers
   arg: -DMKN_GPU_CUDA=1
-  test: tst/any/(\w).cpp
-        tst/cuda/(\w).cpp
+  test: tst/any/(\w+).cpp
+        tst/cuda/(\w+).cpp
 
 # profiler annotations, see inc/mkn/gpu/trace.hpp
 #  nsys profile --trace=cuda,nvtx <test binary>
@@ -51,22 +51,22 @@ profile:
 - name: cpu
   parent: headers
   arg: -DMKN_GPU_CPU=1
-  test: tst/any/(\w).cpp
-        tst/cpu/(\w).cpp
-        tst/ccl/(\w).cpp
+  test: tst/any/(\w+).cpp
+        tst/cpu/(\w+).cpp
+        tst/ccl/(\w+).cpp
 
 # ccl.hpp's tests, with NCCL / RCCL (the cpu profile runs them without)
 - name: cuda_ccl
   parent: headers
   arg: -DMKN_GPU_CUDA=1
   lib: nccl
-  test: tst/ccl/(\w).cpp
+  test: tst/ccl/(\w+).cpp
 
 - name: rocm_ccl
   parent: headers
   arg: -DMKN_GPU_ROCM=1
   lib: rccl
-  test: tst/ccl/(\w).cpp
+  test: tst/ccl/(\w+).cpp
 
 # include-what-you-use reports, one per backend, needs iwyu on PATH, see res/iwyu/
 #  mkn clean build -dtOp iwyu_cpu
