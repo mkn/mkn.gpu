@@ -8,10 +8,14 @@
 #include <cstdint>
 #include <type_traits>
 #include <vector>
+#include <tuple>
 
 MKN_KUL_TEST_DECLARE();
 
 using Layout = mkn::gpu::ManagedFloatingSpanLayout<>;
+static_assert(
+    std::is_base_of_v<mkn::gpu::ManagedFloatingSpanOps<>,
+                      mkn::kul::floating_span_ops<std::uint32_t, mkn::gpu::ManagedMemory>>);
 static_assert(std::is_same_v<Layout::Moves,
                              std::vector<Layout::Move, mkn::gpu::ManagedAllocator<Layout::Move>>>);
 
@@ -48,8 +52,55 @@ void test_claimed_on_device() {
   MKN_KUL_TEST_CHECK(ok, "every span's claimed slots hold it");
 }
 
+// placed in regions: the managed layout's reserve (kernels) as the host's, step by step: random
+//  arrivals, some claimed, a layout when short; every span's room and arrivals the same
+void test_regions_reserve_as_host() {
+  using Host = mkn::kul::FloatingSpanLayout<>;
+  auto constexpr regions = mkn::kul::FloatingSpanPlacement::regions;
+  Layout dev{SPANS, {}, regions};
+  Host host{SPANS, {}, regions};
+  std::vector<std::uint32_t> gaps(SPANS);
+  for (std::uint32_t k = 0; k < SPANS; ++k) gaps[k] = k % 3;
+  std::ignore = dev.layout(gaps.data());
+  std::ignore = host.layout(gaps.data());
+  std::uint32_t seed = 7;
+  auto const next = [&](std::uint32_t const n) {
+    return (seed = seed * 1664525u + 1013904223u) % n;
+  };
+  bool same = true;
+  std::size_t shorts = 0;
+  for (std::size_t step = 0; step < 200; ++step) {
+    for (std::size_t i = 0; i < 20; ++i) {
+      auto const k = next(SPANS), n = next(3);
+      dev.expect(k, n);
+      host.expect(k, n);
+    }
+    Layout::Moves dslides;
+    Host::Moves hslides;
+    bool const fits = dev.reserve(dslides);
+    same = same and fits == host.reserve(hslides) and dslides.empty() and hslides.empty();
+    if (!fits) {
+      ++shorts;
+      std::ignore = dev.layout(gaps.data());
+      std::ignore = host.layout(gaps.data());
+    }
+    for (std::uint32_t k = 0; k < SPANS; ++k) {
+      same = same and dev.start(k) == host.start(k) and dev.size(k) == host.size(k) and
+             dev.head_room(k) == host.head_room(k) and dev.tail_room(k) == host.tail_room(k) and
+             dev.state().arrivals[k] == host.state().arrivals[k];
+      if (dev.head_room(k) + dev.tail_room(k) and next(2)) {  // some claimed now
+        std::ignore = dev.claim(k);
+        std::ignore = host.claim(k);
+      }
+    }
+  }
+  MKN_KUL_TEST_CHECK(same, "the managed reserve as the host's, every step");
+  MKN_KUL_TEST_CHECK(shorts > 0, "some reserves short, laid out again");
+}
+
 int main() {
   KOUT(NON) << __FILE__;
   test_claimed_on_device();
+  test_regions_reserve_as_host();
   return 0;
 }
