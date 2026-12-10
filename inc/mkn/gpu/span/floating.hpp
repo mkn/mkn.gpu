@@ -31,31 +31,29 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef _MKN_GPU_SPAN_FLOATING_HPP_
 #define _MKN_GPU_SPAN_FLOATING_HPP_
 
-// mkn.kul's FloatingSpanLayout over managed memory: its arrays (starts, sizes, head and tail room)
-//  and the moves it gives in mkn::gpu::ManagedAllocator's memory, its steps the host's (the host
-//  touches managed memory). Kernels read its view and claim slots (a span a thread); the host's
-//  steps run after them only once they are synchronised. Device memory has no layout until
-//  there are device steps: Memory::device does not compile
+// mkn.kul's FloatingSpanLayout over mkn::gpu's memory: its arrays (starts, sizes, head and tail
+//  room) and the moves it gives in that memory. Kernels read the layout's view and claim slots (a
+//  span a thread); the host's steps run after them only once they are synchronised
 
 #include "mkn/gpu.hpp"
 #include "mkn/kul/span/floating.hpp"
 
 #include <cstdint>
 
-template <typename SIZE, mkn::kul::FloatingSpanSpec spec>
-  requires(spec.memory == mkn::kul::Memory::managed)
-struct mkn::kul::floating_span_of<SIZE, spec> {
-  template <typename T>
-  using allocator = mkn::gpu::ManagedAllocator<T>;
-  using ops = mkn::kul::FloatingSpanHostOps<SIZE>;
-};
-
 namespace mkn::gpu {
 
-inline constexpr kul::FloatingSpanSpec managed_spans{.memory = kul::Memory::managed};
+// managed memory (ManagedAllocator): unified and faulting, it lives on the device and migrates
+//  to the host as the host touches it, the host's steps work on it
+struct ManagedMemory {
+  template <typename T>
+  using allocator = ManagedAllocator<T>;
+  static constexpr bool local = false;
+  static constexpr bool accessible = true;
+};
+static_assert(kul::FloatingSpanMemory<ManagedMemory>);
 
 template <typename SIZE = std::uint32_t>
-using ManagedFloatingSpanLayout = kul::FloatingSpanLayout<SIZE, managed_spans>;
+using ManagedFloatingSpanLayout = kul::FloatingSpanLayout<SIZE, ManagedMemory>;
 
 }  // namespace mkn::gpu
 
