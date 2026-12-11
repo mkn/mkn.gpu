@@ -65,7 +65,7 @@ void fill_async(T* const p, T const val, Size const size = 1) {
 }
 
 template <typename Container, typename T>
-void fill(Container& c, size_t const size, T const val) {
+void fill(Container& c, std::size_t const size, T const val) {
   std::fill(c.begin(), c.begin() + size, val);
 }
 
@@ -85,8 +85,8 @@ void fill_warp_size(T* const t, std::size_t const size, T const val) {
 
 namespace mkn::gpu::cpu {
 
-template <typename SIZE = std::uint32_t /*max 4294967296*/>
-SIZE inline idx() {
+template <typename Size_t = std::uint32_t /*max 4294967296*/>
+Size_t inline idx() {
   return MKN_GPU_NS::detail::idx;
 }
 

@@ -85,7 +85,7 @@ void fill_async(T* const p, T const val, Size const size = 1) {
 }
 
 template <typename Container, typename T>
-void fill(Container& c, size_t size, T val) {
+void fill(Container& c, std::size_t size, T val) {
   fill_async(c.data(), static_cast<typename Container::value_type>(val), size);
   sync();
 }

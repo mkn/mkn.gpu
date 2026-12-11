@@ -73,7 +73,7 @@ struct DeviceMem {
     send(std::vector<T>(_size, t), start);
   }
 
-  DeviceMem<T> operator+(size_t size) {
+  DeviceMem<T> operator+(std::size_t size) {
     DeviceMem<T> view;
     view.p = this->p + size;
     view.s = this->s - size;
@@ -154,12 +154,12 @@ template <typename T>
 inline constexpr auto is_device_mem_v = is_device_mem<T>::value;
 
 template <typename T, typename V>
-void fill_n(DeviceMem<T>& p, size_t size, V val) {
+void fill_n(DeviceMem<T>& p, std::size_t size, V val) {
   p.fill_n(val, size);
 }
 
 template <typename T, typename V>
-void fill_n(DeviceMem<T>&& p, size_t size, V val) {
+void fill_n(DeviceMem<T>&& p, std::size_t size, V val) {
   fill_n(p, size, val);
 }
 

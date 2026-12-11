@@ -85,7 +85,7 @@ template <typename ASYNC_t, typename SyncTuple>
 struct Batch {
   using async_value_type = typename std::decay_t<ASYNC_t>::value_type;
   using This = Batch<ASYNC_t, SyncTuple>;
-  using SIZE = std::uint32_t;
+  using Size_t = std::uint32_t;
 
   template <typename... Args>
   Batch(std::size_t _n_batches, ASYNC_t& async, Args&&... args)
