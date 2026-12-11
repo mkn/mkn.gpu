@@ -49,8 +49,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace mkn::gpu::detail {
 // a layout's reserve in regions as kernels; flags: two in managed memory (ManagedFloatingSpanOps')
-template <typename SIZE>
-bool reserve_in_regions(kul::FloatingSpanState<SIZE>& state, std::uint32_t* flags);
+template <typename Size_t>
+bool reserve_in_regions(kul::FloatingSpanState<Size_t>& state, std::uint32_t* flags);
 
 // a layout in regions as kernels: what it works on, its size type and moves deduced. gaps
 //  (nullptr: none) device readable; scratch two per span, flags the reserve's
@@ -89,10 +89,10 @@ static_assert(kul::FloatingSpanMemory<ManagedMemory>);
 //  are kernels (a thread a span: each span's within its own region, nothing slid, a layout's
 //  regions a scan), synchronised before they return; zero is a kernel. Held by the layout: its
 //  flags and scratch kept between steps (allocated only as the spans grow)
-template <typename SIZE = std::uint32_t>
-struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
-  using Host = kul::FloatingSpanHostOps<SIZE>;
-  using State = kul::FloatingSpanState<SIZE>;
+template <typename Size_t = std::uint32_t>
+struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<Size_t> {
+  using Host = kul::FloatingSpanHostOps<Size_t>;
+  using State = kul::FloatingSpanState<Size_t>;
 
   template <typename Moves>
   bool reserve(State& state, Moves& slides) {
@@ -103,7 +103,7 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
   }
 
   template <typename Moves>
-  void layout(State& state, SIZE const* const gaps, Moves& moves) {
+  void layout(State& state, Size_t const* const gaps, Moves& moves) {
     if (state.placement != kul::FloatingSpanPlacement::regions)
       return Host::layout(state, gaps, moves);
     if (scratch_.size() < 2 * state.view.spans) scratch_.resize(2 * state.view.spans);
@@ -111,7 +111,7 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
   }
 
   // n values zeroed on the device (not faulted over to the host)
-  void zero(SIZE* const p, std::size_t const n) {
+  void zero(Size_t* const p, std::size_t const n) {
     if (n == 0) return;
     DLauncher{n}([=] __device__() {
       if (auto const i = mkn::gpu::idx(); i < n) p[i] = 0;
@@ -119,7 +119,7 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
   }
 
  private:
-  // [0] some span short of room, [1] some span's arrivals past SIZE
+  // [0] some span short of room, [1] some span's arrivals past Size_t
   std::vector<std::uint32_t, ManagedAllocator<std::uint32_t>> flags_ =
       std::vector<std::uint32_t, ManagedAllocator<std::uint32_t>>(2);
   // a layout's per span: [0, spans) each region's size then start, [spans, 2 spans) each non empty
@@ -127,21 +127,22 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
   std::vector<std::size_t, NoConstructAllocator<std::size_t>> scratch_;
 };
 
-template <typename SIZE = std::uint32_t>
-using ManagedFloatingSpanLayout = kul::FloatingSpanLayout<SIZE, ManagedMemory>;
+template <typename Size_t = std::uint32_t>
+using ManagedFloatingSpanLayout = kul::FloatingSpanLayout<Size_t, ManagedMemory>;
 
 }  // namespace mkn::gpu
 
 // a layout over managed memory: ManagedFloatingSpanOps its steps
-template <typename SIZE>
-struct mkn::kul::floating_span_ops<SIZE, mkn::gpu::ManagedMemory>
-    : mkn::gpu::ManagedFloatingSpanOps<SIZE> {};
+template <typename Size_t>
+struct mkn::kul::floating_span_ops<Size_t, mkn::gpu::ManagedMemory>
+    : mkn::gpu::ManagedFloatingSpanOps<Size_t> {};
 
 // the host's reserve in regions (kul::FloatingSpanHostOps) as two kernels: every span's folded
-//  count (its arrivals and unclaimed reservations) checked against its region and SIZE first, then
-//  each span's split written (fits) or its arrivals folded (short): nothing written past SIZE
-template <typename SIZE>
-bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<SIZE>& state,
+//  count (its arrivals and unclaimed reservations) checked against its region and Size_t first,
+//  then each span's split written (fits) or its arrivals folded (short): nothing written past
+//  Size_t
+template <typename Size_t>
+bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<Size_t>& state,
                                           std::uint32_t* const flags) {
   auto const v = state.view;
   auto* const arrivals = state.arrivals;
@@ -159,10 +160,10 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<SIZE>& state,
     auto const c = mkn::gpu::idx();
     if (c >= spans) return;
     auto const a = folded(c);
-    if (a > std::size_t{(std::numeric_limits<SIZE>::max)()}) flags[1] = 1;
+    if (a > std::size_t{(std::numeric_limits<Size_t>::max)()}) flags[1] = 1;
     if (a > room(c)) flags[0] = 1;  // every writer stores the same
   }).sync();
-  if (flags[1]) throw std::length_error("FloatingSpanLayout::reserve: arrivals past SIZE");
+  if (flags[1]) throw std::length_error("FloatingSpanLayout::reserve: arrivals past Size_t");
   bool const fits = flags[0] == 0;
   DLauncher{spans}([=] __device__() {
     auto const c = mkn::gpu::idx();
@@ -172,11 +173,11 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<SIZE>& state,
       std::size_t const start = v.starts[c];
       auto const [h, t] = kul::split_arrivals(a, start - regions[c],
                                               std::size_t{regions[c + 1]} - (start + v.sizes[c]));
-      v.head[c] = static_cast<SIZE>(h);
-      v.tail[c] = static_cast<SIZE>(t);
+      v.head[c] = static_cast<Size_t>(h);
+      v.tail[c] = static_cast<Size_t>(t);
       arrivals[c] = 0;
     } else {
-      arrivals[c] = static_cast<SIZE>(a);
+      arrivals[c] = static_cast<Size_t>(a);
       v.head[c] = v.tail[c] = 0;
     }
   }).sync();
@@ -186,7 +187,7 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<SIZE>& state,
 
 // the host's layout in regions (kul::FloatingSpanHostOps) as kernels: each span's region (its
 //  values, its arrivals and unclaimed reservations, its gap) and whether it moves, both scanned:
-//  the regions' starts and the block's size, the moves' indices and count. Past SIZE throws
+//  the regions' starts and the block's size, the moves' indices and count. Past Size_t throws
 //  before anything changes. Then each span centred in its region, its move written, its arrivals
 //  reserved in it (reserve_in_regions)
 template <typename Size_t, typename Moves>
@@ -214,7 +215,7 @@ void mkn::gpu::detail::layout_in_regions(RegionsLayout<Size_t, Moves> const& on)
     moved = exclusive_scan(index, index, spans);
   }
   if (total > std::size_t{(std::numeric_limits<Size_t>::max)()})
-    throw std::length_error("FloatingSpanLayout::layout: the block past SIZE");
+    throw std::length_error("FloatingSpanLayout::layout: the block past Size_t");
   std::size_t const first = on.moves.size();
   on.moves.resize(first + moved);
   auto* const moves = on.moves.data() + first;

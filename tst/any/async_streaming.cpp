@@ -128,7 +128,7 @@ void test_threaded_host_group_mutex(std::size_t const& nthreads = 2) {
   MKN_KUL_DBG_FUNC_ENTER;
 
   std::size_t constexpr group_size = 3;
-  std::vector<size_t> vals((C + 1) / group_size);  // 2 values;
+  std::vector<std::size_t> vals((C + 1) / group_size);  // 2 values;
   std::vector<ManagedVector<T>> vecs(C + 1, ManagedVector<T>(NUM, 0));
   for (std::size_t i = 0; i < vecs.size(); ++i) std::fill_n(vecs[i].data(), NUM, i);
 
@@ -147,7 +147,7 @@ void test_threaded_host_group_mutex(std::size_t const& nthreads = 2) {
       .dev([=] __device__(auto const& i) { views[i][mkn::gpu::idx()] += 3; })();
 
   // once per item, summed per group of 3: 0 + 1 + 2 and 3 + 4 + 5
-  MKN_KUL_TEST_CHECK((vals == std::vector<size_t>{3, 12}));
+  MKN_KUL_TEST_CHECK((vals == std::vector<std::size_t>{3, 12}));
 
   std::size_t val = 5;  // item i starts at i, + 1 (dev) + 1 (host) + 3 (dev)
   for (auto const& vec : vecs) {
