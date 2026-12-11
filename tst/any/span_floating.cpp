@@ -2,10 +2,12 @@
 #include "mkn/gpu/def.hpp"
 #include "mkn/gpu/span/floating.hpp"
 #include "mkn/kul/log.hpp"
+#include "mkn/kul/span/floating.hpp"
 #include "mkn/kul/test.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <type_traits>
 #include <vector>
 #include <tuple>
@@ -16,8 +18,9 @@ using Layout = mkn::gpu::ManagedFloatingSpanLayout<>;
 static_assert(
     std::is_base_of_v<mkn::gpu::ManagedFloatingSpanOps<>,
                       mkn::kul::floating_span_ops<std::uint32_t, mkn::gpu::ManagedMemory>>);
-static_assert(std::is_same_v<Layout::Moves,
-                             std::vector<Layout::Move, mkn::gpu::ManagedAllocator<Layout::Move>>>);
+static_assert(
+    std::is_same_v<Layout::Moves,
+                   std::vector<Layout::Move, mkn::gpu::NoConstructAllocator<Layout::Move>>>);
 
 static constexpr std::uint32_t SPANS = 1000;  // not warp size divisible
 
@@ -52,23 +55,31 @@ void test_claimed_on_device() {
   MKN_KUL_TEST_CHECK(ok, "every span's claimed slots hold it");
 }
 
-// placed in regions: the managed layout's reserve (kernels) as the host's, step by step: random
-//  arrivals, some claimed, a layout when short; every span's room and arrivals the same
+// placed in regions: the managed layout's reserve and layout (kernels) as the host's, step by
+//  step: random arrivals, some claimed, some spans emptied, a layout when short (new gaps, in
+//  managed memory: the kernels read them); every span's room and arrivals and every move the same
 void test_regions_reserve_as_host() {
   using Host = mkn::kul::FloatingSpanLayout<>;
   auto constexpr regions = mkn::kul::FloatingSpanPlacement::regions;
   Layout dev{SPANS, {}, regions};
   Host host{SPANS, {}, regions};
-  std::vector<std::uint32_t> gaps(SPANS);
+  std::vector<std::uint32_t, mkn::gpu::ManagedAllocator<std::uint32_t>> gaps(SPANS);
   for (std::uint32_t k = 0; k < SPANS; ++k) gaps[k] = k % 3;
-  std::ignore = dev.layout(gaps.data());
-  std::ignore = host.layout(gaps.data());
   std::uint32_t seed = 7;
   auto const next = [&](std::uint32_t const n) {
     return (seed = seed * 1664525u + 1013904223u) % n;
   };
   bool same = true;
-  std::size_t shorts = 0;
+  std::size_t shorts = 0, moves = 0;
+  auto const layout = [&]() {
+    auto const dmoves = dev.layout(gaps.data());
+    auto const hmoves = host.layout(gaps.data());
+    same = same and dev.capacity() == host.capacity() and dmoves.size() == hmoves.size();
+    for (std::size_t i = 0; same and i < dmoves.size(); ++i) same = dmoves[i] == hmoves[i];
+    for (std::uint32_t k = 0; k <= SPANS; ++k) same = same and dev.region(k) == host.region(k);
+    moves += dmoves.size();
+  };
+  layout();
   for (std::size_t step = 0; step < 200; ++step) {
     for (std::size_t i = 0; i < 20; ++i) {
       auto const k = next(SPANS), n = next(3);
@@ -81,8 +92,8 @@ void test_regions_reserve_as_host() {
     same = same and fits == host.reserve(hslides) and dslides.empty() and hslides.empty();
     if (!fits) {
       ++shorts;
-      std::ignore = dev.layout(gaps.data());
-      std::ignore = host.layout(gaps.data());
+      for (std::uint32_t k = 0; k < SPANS; ++k) gaps[k] = next(4);
+      layout();
     }
     for (std::uint32_t k = 0; k < SPANS; ++k) {
       same = same and dev.start(k) == host.start(k) and dev.size(k) == host.size(k) and
@@ -92,9 +103,14 @@ void test_regions_reserve_as_host() {
         std::ignore = dev.claim(k);
         std::ignore = host.claim(k);
       }
+      if (next(40) == 0) {  // some emptied: no move for it in the next layout
+        dev.clear(k);
+        host.clear(k);
+      }
     }
   }
-  MKN_KUL_TEST_CHECK(same, "the managed reserve as the host's, every step");
+  MKN_KUL_TEST_CHECK(same, "the managed reserve and layout as the host's, every step");
+  MKN_KUL_TEST_CHECK(moves > 0, "layouts moved spans");
   MKN_KUL_TEST_CHECK(shorts > 0, "some reserves short, laid out again");
 }
 
