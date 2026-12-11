@@ -42,6 +42,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/kul/span/floating.hpp"
 
 #include <cstddef>
+#include <array>
 #include <vector>
 #include <cstdint>
 #include <limits>
@@ -148,7 +149,9 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<Size_t>& state,
   auto* const arrivals = state.arrivals;
   auto const* const regions = state.regions;
   std::size_t const spans = v.spans;
-  flags[0] = flags[1] = 0;
+  DLauncher{1}([=] __device__() {  // zeroed here and read back by a copy: never on the host
+    if (mkn::gpu::idx() == 0) flags[0] = flags[1] = 0;
+  });
   auto const folded = [=] __device__(std::size_t const c) {
     return std::size_t{arrivals[c]} + v.head[c] + v.tail[c];
   };
@@ -162,9 +165,11 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<Size_t>& state,
     auto const a = folded(c);
     if (a > std::size_t{(std::numeric_limits<Size_t>::max)()}) flags[1] = 1;
     if (a > room(c)) flags[0] = 1;  // every writer stores the same
-  }).sync();
-  if (flags[1]) throw std::length_error("FloatingSpanLayout::reserve: arrivals past Size_t");
-  bool const fits = flags[0] == 0;
+  });
+  std::array<std::uint32_t, 2> checked{};
+  mkn::gpu::take(flags, checked.data(), checked.size());  // waits for the kernels before
+  if (checked[1]) throw std::length_error("FloatingSpanLayout::reserve: arrivals past Size_t");
+  bool const fits = checked[0] == 0;
   DLauncher{spans}([=] __device__() {
     auto const c = mkn::gpu::idx();
     if (c >= spans) return;
@@ -210,7 +215,7 @@ void mkn::gpu::detail::layout_in_regions(RegionsLayout<Size_t, Moves> const& on)
       if (c >= spans) return;
       region[c] = v.sizes[c] + room(c) + (gaps ? std::size_t{gaps[c]} : 0);
       index[c] = v.sizes[c] > 0;
-    }).sync();
+    });  // the scans after it on the stream, each waiting for its total
     total = exclusive_scan(region, region, spans);
     moved = exclusive_scan(index, index, spans);
   }
@@ -231,8 +236,7 @@ void mkn::gpu::detail::layout_in_regions(RegionsLayout<Size_t, Moves> const& on)
     v.starts[c] = start;
     v.head[c] = v.tail[c] = 0;
     arrivals[c] = static_cast<Size_t>(r);
-  })
-      .sync();
+  });  // the reserve's copy of its flags waits for it
   state.view.capacity = total;
   *state.capacity = total;
   *state.regions_laid = true;
