@@ -38,6 +38,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
+#include "mkn/kul/dao/fn.hpp"
 #include "mkn/kul/span/floating.hpp"
 
 #include <cstddef>
@@ -51,18 +52,24 @@ namespace mkn::gpu::detail {
 template <typename SIZE>
 bool reserve_in_regions(kul::FloatingSpanState<SIZE>& state, std::uint32_t* flags);
 
-// a layout in regions as kernels: what it works on. gaps (nullptr: none) device readable; scratch
-//  two per span, flags the reserve's (ManagedFloatingSpanOps')
-template <typename SIZE, typename Moves>
+// a layout in regions as kernels: what it works on, its size type and moves deduced. gaps
+//  (nullptr: none) device readable; scratch two per span, flags the reserve's
+//  (ManagedFloatingSpanOps'). Also layout_in_regions(state, gaps, moves, scratch, flags)
+template <typename Size_t, typename Moves>
 struct RegionsLayout {
-  kul::FloatingSpanState<SIZE>& state;
-  SIZE const* gaps;
+  kul::FloatingSpanState<Size_t>& state;
+  Size_t const* gaps;
   Moves& moves;
   std::size_t* scratch;
   std::uint32_t* flags;
 };
-template <typename SIZE, typename Moves>
-void layout_in_regions(RegionsLayout<SIZE, Moves> const& on);
+template <typename Size_t, typename Moves>
+RegionsLayout(kul::FloatingSpanState<Size_t>&, Size_t const*, Moves&, std::size_t*, std::uint32_t*)
+    -> RegionsLayout<Size_t, Moves>;
+
+template <typename Size_t, typename Moves>
+void layout_in_regions(RegionsLayout<Size_t, Moves> const& on);
+MKN_KUL_DAO_FN(void, layout_in_regions, RegionsLayout)
 }  // namespace mkn::gpu::detail
 
 namespace mkn::gpu {
@@ -100,8 +107,7 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<SIZE> {
     if (state.placement != kul::FloatingSpanPlacement::regions)
       return Host::layout(state, gaps, moves);
     if (scratch_.size() < 2 * state.view.spans) scratch_.resize(2 * state.view.spans);
-    detail::layout_in_regions(
-        detail::RegionsLayout<SIZE, Moves>{state, gaps, moves, scratch_.data(), flags_.data()});
+    detail::layout_in_regions(state, gaps, moves, scratch_.data(), flags_.data());
   }
 
   // n values zeroed on the device (not faulted over to the host)
@@ -183,8 +189,8 @@ bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<SIZE>& state,
 //  the regions' starts and the block's size, the moves' indices and count. Past SIZE throws
 //  before anything changes. Then each span centred in its region, its move written, its arrivals
 //  reserved in it (reserve_in_regions)
-template <typename SIZE, typename Moves>
-void mkn::gpu::detail::layout_in_regions(RegionsLayout<SIZE, Moves> const& on) {
+template <typename Size_t, typename Moves>
+void mkn::gpu::detail::layout_in_regions(RegionsLayout<Size_t, Moves> const& on) {
   auto& state = on.state;
   auto const v = state.view;
   auto* const arrivals = state.arrivals;
@@ -207,23 +213,23 @@ void mkn::gpu::detail::layout_in_regions(RegionsLayout<SIZE, Moves> const& on) {
     total = exclusive_scan(region, region, spans);
     moved = exclusive_scan(index, index, spans);
   }
-  if (total > std::size_t{(std::numeric_limits<SIZE>::max)()})
+  if (total > std::size_t{(std::numeric_limits<Size_t>::max)()})
     throw std::length_error("FloatingSpanLayout::layout: the block past SIZE");
   std::size_t const first = on.moves.size();
   on.moves.resize(first + moved);
   auto* const moves = on.moves.data() + first;
   DLauncher{spans + 1}([=] __device__() {  // the last thread the block's end
     auto const c = mkn::gpu::idx();
-    if (c == spans) regions[spans] = static_cast<SIZE>(total);
+    if (c == spans) regions[spans] = static_cast<Size_t>(total);
     if (c >= spans) return;
     std::size_t const pos = region[c], end = c + 1 < spans ? region[c + 1] : total;
     std::size_t const n = v.sizes[c], r = room(c);
-    auto const start = static_cast<SIZE>(pos + (end - pos - n) / 2);
-    if (n > 0) moves[index[c]] = {v.starts[c], start, static_cast<SIZE>(n)};
-    regions[c] = static_cast<SIZE>(pos);
+    auto const start = static_cast<Size_t>(pos + (end - pos - n) / 2);
+    if (n > 0) moves[index[c]] = {v.starts[c], start, static_cast<Size_t>(n)};
+    regions[c] = static_cast<Size_t>(pos);
     v.starts[c] = start;
     v.head[c] = v.tail[c] = 0;
-    arrivals[c] = static_cast<SIZE>(r);
+    arrivals[c] = static_cast<Size_t>(r);
   })
       .sync();
   state.view.capacity = total;
