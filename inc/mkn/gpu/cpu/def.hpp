@@ -21,28 +21,25 @@
 #define MKN_GPU_NS mkn::gpu
 #endif  // MKN_GPU_FN_PER_NS
 
-#if defined(__device__)
-#pragma message("__device__ already defined")
-#error  // check your compiler
-#endif
-
-#if defined(__host__)
-#pragma message("__host__ already defined")
-#error  // check your compiler
-#endif
-
-#if defined(__global__)
-#pragma message("__global__ already defined")
-#error  // check your compiler
-#endif
-
-// we need to exclude these for CPU only operations
+// the GPU keywords as nothing for CPU only operations, unless already so (e.g. host thrust)
+#ifndef __shared__
 #define __shared__
+#endif
+#ifndef __device__
 #define __device__
+#endif
+#ifndef __host__
 #define __host__
+#endif
+#ifndef __global__
 #define __global__
+#endif
+#ifndef __launch_bounds__
 #define __launch_bounds__(...)
+#endif
+#ifndef __syncthreads
 #define __syncthreads(...)
+#endif
 
 #if !defined(MKN_CPU_DO_NOT_DEFINE_DIM3)
 #define MKN_CPU_DO_NOT_DEFINE_DIM3 0
