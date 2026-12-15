@@ -58,9 +58,16 @@ struct RegionsReserveSpans {
   Size_t* arrivals = nullptr;
   Size_t const* regions = nullptr;
 
-  // span c's arrivals and unclaimed reservations
+  // span c's arrivals and unclaimed reservations (past() false: no wrap)
   __device__ std::size_t folded(std::size_t const c) const {
     return std::size_t{arrivals[c]} + v.head[c] + v.tail[c];
+  }
+  // whether span c's folded count is past Size_t: each term against what is left, a Size_t as
+  //  wide as std::size_t would wrap the sum
+  __device__ bool past(std::size_t const c) const {
+    constexpr std::size_t most = (std::numeric_limits<Size_t>::max)();
+    std::size_t const a = arrivals[c], h = v.head[c];
+    return h > most - a || v.tail[c] > most - a - h;
   }
   // span c's free slots in its region, before it and after it
   __device__ std::size_t room(std::size_t const c) const {
@@ -69,9 +76,10 @@ struct RegionsReserveSpans {
   // flags (the layout's two): [0] some span short of room, [1] some span's arrivals past Size_t;
   //  every writer stores the same
   __device__ void check(std::size_t const c, std::uint32_t* const flags) const {
-    auto const a = folded(c);
-    if (a > std::size_t{(std::numeric_limits<Size_t>::max)()}) flags[1] = 1;
-    if (a > room(c)) flags[0] = 1;
+    if (past(c))
+      flags[1] = 1;
+    else if (folded(c) > room(c))
+      flags[0] = 1;
   }
   __device__ void apply(std::size_t const c, bool const fits) const {
     auto const a = folded(c);

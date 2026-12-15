@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -192,10 +193,56 @@ void test_regions_reserves_as_each() {
   MKN_KUL_TEST_CHECK(twice, "a layout added twice throws");
 }
 
+// a 64 bit layout's folded count past Size_t though its sum wraps std::size_t: a reservation
+//  unclaimed, then as many arrivals as expect takes. Its reserve and a batch's throw, the span as
+//  it was
+void test_regions_reserve_past_size_t() {
+  using Size_t = std::uint64_t;
+  using Layout64 = mkn::gpu::ManagedFloatingSpanLayout<Size_t>;
+  auto constexpr regions = mkn::kul::FloatingSpanPlacement::regions;
+  auto constexpr most = (std::numeric_limits<Size_t>::max)();
+  std::vector<Size_t, mkn::gpu::ManagedAllocator<Size_t>> gaps(1, 1);
+  auto const reserved = [&] {  // one slot reserved, unclaimed, then the most arrivals
+    Layout64 l{1, {}, regions};
+    std::ignore = l.layout(gaps.data());
+    l.expect(0, 1);
+    typename Layout64::Moves slides;
+    std::ignore = l.reserve(slides);
+    l.expect(0, most);
+    return l;
+  };
+  auto const throws = [](auto&& fn) {
+    try {
+      fn();
+    } catch (std::length_error const&) {
+      return true;
+    }
+    return false;
+  };
+  auto const as_was = [&](Layout64& l) {
+    return l.state().arrivals[0] == most and l.head_room(0) + l.tail_room(0) == 1;
+  };
+
+  auto single = reserved();
+  MKN_KUL_TEST_CHECK(throws([&] {
+                       typename Layout64::Moves slides;
+                       std::ignore = single.reserve(slides);
+                     }),
+                     "a reserve past Size_t throws");
+  MKN_KUL_TEST_CHECK(as_was(single), "the span as it was");
+
+  auto batched = reserved();
+  mkn::gpu::RegionsReserves<Size_t> reserves;
+  std::ignore = reserves.add(batched.state());
+  MKN_KUL_TEST_CHECK(throws([&] { reserves(); }), "a batch past Size_t throws");
+  MKN_KUL_TEST_CHECK(as_was(batched), "the span as it was");
+}
+
 int main() {
   KOUT(NON) << __FILE__;
   test_claimed_on_device();
   test_regions_reserve_as_host();
   test_regions_reserves_as_each();
+  test_regions_reserve_past_size_t();
   return 0;
 }
