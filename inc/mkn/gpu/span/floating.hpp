@@ -39,6 +39,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/int.hpp"
 #include "mkn/kul/span/floating.hpp"
 
 #include <cstddef>
@@ -47,8 +48,74 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace mkn::gpu::detail {
+// a layout's spans as its reserve in regions reads and writes them, a thread a span: checked
+//  (every span), then each span's split written if the layout fits, else its arrivals folded
+template <typename Size_t>
+struct RegionsReserveSpans {
+  kul::FloatingSpanView<Size_t> v;
+  Size_t* arrivals = nullptr;
+  Size_t const* regions = nullptr;
+
+  // span c's arrivals and unclaimed reservations (past() false: no wrap)
+  __device__ std::size_t folded(std::size_t const c) const {
+    return std::size_t{arrivals[c]} + v.head[c] + v.tail[c];
+  }
+  // whether span c's folded count is past Size_t: summed in Size_t, past it is an overflow
+  __device__ bool past(std::size_t const c) const {
+    Size_t sum = 0;
+    return kul::add_overflows(arrivals[c], v.head[c], sum) ||
+           kul::add_overflows(sum, v.tail[c], sum);
+  }
+  // span c's free slots in its region, before it and after it
+  __device__ std::size_t room(std::size_t const c) const {
+    return std::size_t{regions[c + 1]} - regions[c] - v.sizes[c];
+  }
+  // flags (the layout's two): [0] some span short of room, [1] some span's arrivals past Size_t;
+  //  every writer stores the same
+  __device__ void check(std::size_t const c, std::uint32_t* const flags) const {
+    if (past(c))
+      flags[1] = 1;
+    else if (folded(c) > room(c))
+      flags[0] = 1;
+  }
+  __device__ void apply(std::size_t const c, bool const fits) const {
+    auto const a = folded(c);
+    if (fits) {
+      std::size_t const start = v.starts[c];
+      auto const [h, t] = kul::split_arrivals(a, start - regions[c],
+                                              std::size_t{regions[c + 1]} - (start + v.sizes[c]));
+      v.head[c] = static_cast<Size_t>(h);
+      v.tail[c] = static_cast<Size_t>(t);
+      arrivals[c] = 0;
+    } else {
+      arrivals[c] = static_cast<Size_t>(a);
+      v.head[c] = v.tail[c] = 0;
+    }
+  }
+};
+
+// RegionsReserves' queued layout: its spans, its first span of all queued
+template <typename Size_t>
+struct RegionsReserveEntry {
+  RegionsReserveSpans<Size_t> spans;
+  std::size_t first;
+};
+// the queued layout holding span g of all: the last starting at or before it
+template <typename Size_t>
+__device__ std::size_t entry_of(RegionsReserveEntry<Size_t> const* const E, std::size_t const n,
+                                std::size_t const g) {
+  std::size_t lo = 0, hi = n;
+  while (hi - lo > 1)
+    if (auto const mid = (lo + hi) / 2; E[mid].first <= g)
+      lo = mid;
+    else
+      hi = mid;
+  return lo;
+}
+
 // a layout's reserve in regions as kernels; flags: two in managed memory (ManagedFloatingSpanOps')
 template <typename Size_t>
 bool reserve_in_regions(kul::FloatingSpanState<Size_t>& state, std::uint32_t* flags);
@@ -131,6 +198,98 @@ struct ManagedFloatingSpanOps : kul::FloatingSpanHostOps<Size_t> {
 template <typename Size_t = std::uint32_t>
 using ManagedFloatingSpanLayout = kul::FloatingSpanLayout<Size_t, ManagedMemory>;
 
+// many layouts' reserves in regions as one (each as its own, ManagedFloatingSpanOps::reserve):
+//  every span of every layout a thread, checked then written in two kernels, every layout's flags
+//  read back by one copy. add the layouts, run (operator()), then fits(i) per layout. Kept by its
+//  caller between reserves: its tables in managed memory, allocated only as they grow. A layout's
+//  state (layout.state(): addresses) is kept until clear
+template <typename Size_t = std::uint32_t>
+class RegionsReserves {
+ public:
+  using State = kul::FloatingSpanState<Size_t>;
+
+  void clear() {
+    entries_.clear();
+    states_.clear();
+    added_.clear();
+    queued_.clear();
+    fits_.clear();
+    spans_ = 0;
+  }
+
+  // layout i (those added before it): reserved by the run, or known now: nothing expected or no
+  //  spans (fits), its regions not laid (does not: the caller lays it out). Placed in regions
+  //  only, each once (by its spans' address: two entries of one layout would race on its spans)
+  std::size_t add(State const& state) {
+    if (state.placement != kul::FloatingSpanPlacement::regions)
+      throw std::logic_error("RegionsReserves: a layout not placed in regions");
+    if (state.view.starts && !added_.insert(state.view.starts).second)
+      throw std::logic_error("RegionsReserves: a layout added twice");
+    std::size_t const i = states_.size();
+    states_.push_back(state);
+    bool const none = (state.expected && !*state.expected) || state.view.spans == 0;
+    bool const laid = state.regions_laid && *state.regions_laid;
+    fits_.push_back(none || laid);  // a queued one's set by the run
+    if (!none && laid) {
+      entries_.push_back({{state.view, state.arrivals, state.regions}, spans_});
+      queued_.push_back(i);
+      spans_ += state.view.spans;
+    }
+    return i;
+  }
+
+  RegionsReserves& operator()() {
+    std::size_t const n = entries_.size(), spans = spans_;
+    if (n == 0) return *this;
+    if (flags_.size() < 2 * n) flags_.resize(2 * n);
+    auto const* const E = entries_.data();
+    auto* const F = flags_.data();
+    DLauncher{n}([=] __device__() {  // zeroed here and read back by a copy: never on the host
+      if (auto const e = mkn::gpu::idx(); e < n) F[2 * e] = F[2 * e + 1] = 0;
+    });
+    DLauncher{spans}([=] __device__() {
+      auto const g = mkn::gpu::idx();
+      if (g >= spans) return;
+      auto const e = detail::entry_of(E, n, g);
+      E[e].spans.check(g - E[e].first, F + 2 * e);
+    });
+    checked_.resize(2 * n);
+    mkn::gpu::take(F, checked_.data(), 2 * n);  // waits for the kernels before
+    for (std::size_t e = 0; e < n; ++e)
+      if (checked_[2 * e + 1])
+        throw std::length_error("FloatingSpanLayout::reserve: arrivals past Size_t");
+    DLauncher{spans}([=] __device__() {
+      auto const g = mkn::gpu::idx();
+      if (g >= spans) return;
+      auto const e = detail::entry_of(E, n, g);
+      E[e].spans.apply(g - E[e].first, F[2 * e] == 0);
+    }).sync();
+    for (std::size_t e = 0; e < n; ++e) {
+      bool const fits = checked_[2 * e] == 0;
+      auto const& state = states_[queued_[e]];
+      fits_[queued_[e]] = fits;
+      if (fits && state.expected) *state.expected = false;
+    }
+    return *this;
+  }
+
+  bool fits(std::size_t const i) const { return fits_[i]; }
+  std::size_t size() const { return fits_.size(); }
+
+ private:
+  using Entry = detail::RegionsReserveEntry<Size_t>;  // detail: nvcc captures no private types
+
+  std::vector<Entry, NoConstructAllocator<Entry>> entries_;  // the queued layouts
+  // per queued layout two: [0] some span short of room, [1] some span's arrivals past Size_t
+  std::vector<std::uint32_t, NoConstructAllocator<std::uint32_t>> flags_;
+  std::vector<std::uint32_t> checked_;  // flags_ read back
+  std::vector<State> states_;           // per layout (its arrays' and flags' addresses)
+  std::unordered_set<Size_t const*> added_;  // the layouts' spans, each layout once
+  std::vector<std::size_t> queued_;     // per queued layout its index
+  std::vector<bool> fits_;              // per layout
+  std::size_t spans_ = 0;               // the queued layouts' spans
+};
+
 }  // namespace mkn::gpu
 
 // a layout over managed memory: ManagedFloatingSpanOps its steps
@@ -145,46 +304,20 @@ struct mkn::kul::floating_span_ops<Size_t, mkn::gpu::ManagedMemory>
 template <typename Size_t>
 bool mkn::gpu::detail::reserve_in_regions(kul::FloatingSpanState<Size_t>& state,
                                           std::uint32_t* const flags) {
-  auto const v = state.view;
-  auto* const arrivals = state.arrivals;
-  auto const* const regions = state.regions;
-  std::size_t const spans = v.spans;
+  RegionsReserveSpans<Size_t> const s{state.view, state.arrivals, state.regions};
+  std::size_t const spans = s.v.spans;
   DLauncher{1}([=] __device__() {  // zeroed here and read back by a copy: never on the host
     if (mkn::gpu::idx() == 0) flags[0] = flags[1] = 0;
   });
-  auto const folded = [=] __device__(std::size_t const c) {
-    return std::size_t{arrivals[c]} + v.head[c] + v.tail[c];
-  };
-  // span c's free slots in its region, before it and after it
-  auto const room = [=] __device__(std::size_t const c) {
-    return std::size_t{regions[c + 1]} - regions[c] - v.sizes[c];
-  };
   DLauncher{spans}([=] __device__() {
-    auto const c = mkn::gpu::idx();
-    if (c >= spans) return;
-    auto const a = folded(c);
-    if (a > std::size_t{(std::numeric_limits<Size_t>::max)()}) flags[1] = 1;
-    if (a > room(c)) flags[0] = 1;  // every writer stores the same
+    if (auto const c = mkn::gpu::idx(); c < spans) s.check(c, flags);
   });
   std::array<std::uint32_t, 2> checked{};
   mkn::gpu::take(flags, checked.data(), checked.size());  // waits for the kernels before
   if (checked[1]) throw std::length_error("FloatingSpanLayout::reserve: arrivals past Size_t");
   bool const fits = checked[0] == 0;
   DLauncher{spans}([=] __device__() {
-    auto const c = mkn::gpu::idx();
-    if (c >= spans) return;
-    auto const a = folded(c);
-    if (fits) {
-      std::size_t const start = v.starts[c];
-      auto const [h, t] = kul::split_arrivals(a, start - regions[c],
-                                              std::size_t{regions[c + 1]} - (start + v.sizes[c]));
-      v.head[c] = static_cast<Size_t>(h);
-      v.tail[c] = static_cast<Size_t>(t);
-      arrivals[c] = 0;
-    } else {
-      arrivals[c] = static_cast<Size_t>(a);
-      v.head[c] = v.tail[c] = 0;
-    }
+    if (auto const c = mkn::gpu::idx(); c < spans) s.apply(c, fits);
   }).sync();
   if (fits && state.expected) *state.expected = false;
   return fits;
