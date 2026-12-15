@@ -39,6 +39,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/int.hpp"
 #include "mkn/kul/span/floating.hpp"
 
 #include <cstddef>
@@ -62,12 +63,11 @@ struct RegionsReserveSpans {
   __device__ std::size_t folded(std::size_t const c) const {
     return std::size_t{arrivals[c]} + v.head[c] + v.tail[c];
   }
-  // whether span c's folded count is past Size_t: each term against what is left, a Size_t as
-  //  wide as std::size_t would wrap the sum
+  // whether span c's folded count is past Size_t: summed in Size_t, past it is an overflow
   __device__ bool past(std::size_t const c) const {
-    constexpr std::size_t most = (std::numeric_limits<Size_t>::max)();
-    std::size_t const a = arrivals[c], h = v.head[c];
-    return h > most - a || v.tail[c] > most - a - h;
+    Size_t sum = 0;
+    return kul::add_overflows(arrivals[c], v.head[c], sum) ||
+           kul::add_overflows(sum, v.tail[c], sum);
   }
   // span c's free slots in its region, before it and after it
   __device__ std::size_t room(std::size_t const c) const {
