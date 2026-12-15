@@ -47,6 +47,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace mkn::gpu::detail {
 // a layout's spans as its reserve in regions reads and writes them, a thread a span: checked
@@ -202,16 +203,20 @@ class RegionsReserves {
   void clear() {
     entries_.clear();
     states_.clear();
+    added_.clear();
     queued_.clear();
     fits_.clear();
     spans_ = 0;
   }
 
   // layout i (those added before it): reserved by the run, or known now: nothing expected or no
-  //  spans (fits), its regions not laid (does not: the caller lays it out). Placed in regions only
+  //  spans (fits), its regions not laid (does not: the caller lays it out). Placed in regions
+  //  only, each once (by its spans' address: two entries of one layout would race on its spans)
   std::size_t add(State const& state) {
     if (state.placement != kul::FloatingSpanPlacement::regions)
       throw std::logic_error("RegionsReserves: a layout not placed in regions");
+    if (state.view.starts && !added_.insert(state.view.starts).second)
+      throw std::logic_error("RegionsReserves: a layout added twice");
     std::size_t const i = states_.size();
     states_.push_back(state);
     bool const none = (state.expected && !*state.expected) || state.view.spans == 0;
@@ -271,6 +276,7 @@ class RegionsReserves {
   std::vector<std::uint32_t, NoConstructAllocator<std::uint32_t>> flags_;
   std::vector<std::uint32_t> checked_;  // flags_ read back
   std::vector<State> states_;           // per layout (its arrays' and flags' addresses)
+  std::unordered_set<Size_t const*> added_;  // the layouts' spans, each layout once
   std::vector<std::size_t> queued_;     // per queued layout its index
   std::vector<bool> fits_;              // per layout
   std::size_t spans_ = 0;               // the queued layouts' spans

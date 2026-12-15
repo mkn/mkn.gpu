@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -181,6 +182,14 @@ void test_regions_reserves_as_each() {
   MKN_KUL_TEST_CHECK(same, "the layouts reserved as one as each its own, every step");
   MKN_KUL_TEST_CHECK(shorts > 0, "some laid out layouts short, laid out again");
   MKN_KUL_TEST_CHECK(none > 0, "some layouts expected nothing in a step");
+
+  bool twice = false;  // a layout added again: two entries would race on its spans
+  try {
+    std::ignore = reserves.add(batched[0].state());
+  } catch (std::logic_error const&) {
+    twice = true;
+  }
+  MKN_KUL_TEST_CHECK(twice, "a layout added twice throws");
 }
 
 int main() {
