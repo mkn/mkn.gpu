@@ -37,6 +37,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // IWYU pragma: no_include <cuda_runtime.h>
 
 #include "mkn/gpu/def.hpp"
+#include "mkn/gpu/half.hpp"  // IWYU pragma: export
 
 #include <cstdint>
 

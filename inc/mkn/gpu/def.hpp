@@ -93,19 +93,6 @@ struct DeviceProperties {
   std::uint32_t warpSize = 0;
 };
 
-#if MKN_GPU_CPU
-
-template <typename T>
-static constexpr bool is_floating_point_v = std::is_floating_point_v<T>;
-
-#else
-
-template <typename T>
-static constexpr bool is_floating_point_v =
-    std::is_floating_point_v<T> or std::is_same_v<_Float16, T>;
-
-#endif
-
 } /* namespace mkn::gpu */
 
 #endif /*MKN_GPU_DEF_HPP*/
