@@ -44,11 +44,14 @@ using namespace mkn::gpu;
 
 static_assert(is_floating_point_v<float> and is_floating_point_v<double>);
 static_assert(!is_floating_point_v<int>);
+static_assert(is_floating_point_v<float const&> and is_floating_point_v<double&&>);
 #if MKN_GPU_HAVE_FLOAT16
 static_assert(is_floating_point_v<float16> and sizeof(float16) == 2);
+static_assert(is_floating_point_v<float16 const&> and is_floating_point_v<float16 volatile>);
 #endif
 #if MKN_GPU_HAVE_BFLOAT16
 static_assert(is_floating_point_v<bfloat16> and sizeof(bfloat16) == 2);
+static_assert(is_floating_point_v<bfloat16 const&> and is_floating_point_v<bfloat16&&>);
 #endif
 
 static std::size_t constexpr N = 1000;

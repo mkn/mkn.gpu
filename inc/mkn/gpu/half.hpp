@@ -41,7 +41,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //  else (CPU, clang CUDA, HIP): mkn::kul::float16 / bfloat16, the compiler's _Float16 / __bf16
 //   where it has them (mkn/kul/lang/cpp/compiler/def/half.hpp)
 //
-//  is_floating_point_v: std::is_floating_point_v, and these
+//  is_floating_point_v: std::is_floating_point_v, and these, of std::decay_t<T>
 
 #include "mkn/gpu/def.hpp"
 
@@ -92,17 +92,25 @@ using bfloat16 = mkn::kul::bfloat16;
 
 #endif
 
-namespace mkn::gpu {
+namespace mkn::gpu::detail {
 
 template <typename T>
-static constexpr bool is_floating_point_v = std::is_floating_point_v<T>
+constexpr bool is_floating_point_v = std::is_floating_point_v<T>
 #if MKN_GPU_HAVE_FLOAT16
-                                            or std::is_same_v<float16, T>
+                                     or std::is_same_v<float16, T>
 #endif
 #if MKN_GPU_HAVE_BFLOAT16
-                                            or std::is_same_v<bfloat16, T>
+                                     or std::is_same_v<bfloat16, T>
 #endif
     ;
+
+}  // namespace mkn::gpu::detail
+
+namespace mkn::gpu {
+
+// cv and references ignored
+template <typename T>
+static constexpr bool is_floating_point_v = detail::is_floating_point_v<std::decay_t<T>>;
 
 }  // namespace mkn::gpu
 
