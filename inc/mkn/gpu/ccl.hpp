@@ -274,10 +274,13 @@ void Communicator::allreduce(T const* send, T* recv, std::size_t const count, Op
   auto& w = *world_;
   w.post(rank_, send, count * sizeof(T));
   w.barrier();
-  for (std::size_t i = 0; i < count; ++i) {  // rank order: the same bits on every rank
-    auto acc = detail::load<T>(w.slot(0), i);
-    for (int r = 1; r < size_; ++r) acc = detail::combine(acc, detail::load<T>(w.slot(r), i), op);
-    recv[i] = acc;
+  {
+    fault::Launch const on_device;
+    for (std::size_t i = 0; i < count; ++i) {  // rank order: the same bits on every rank
+      auto acc = detail::load<T>(w.slot(0), i);
+      for (int r = 1; r < size_; ++r) acc = detail::combine(acc, detail::load<T>(w.slot(r), i), op);
+      recv[i] = acc;
+    }
   }
   w.barrier();  // slots read before the next call posts
 }
@@ -292,7 +295,10 @@ void Communicator::bcast(T* buf, std::size_t const count, int const root) {
   auto& w = *world_;
   if (rank_ == root) w.post(rank_, buf, count * sizeof(T));
   w.barrier();
-  if (rank_ != root and count) std::memcpy(buf, w.slot(root), count * sizeof(T));
+  if (rank_ != root and count) {
+    fault::Launch const on_device;
+    std::memcpy(buf, w.slot(root), count * sizeof(T));
+  }
   w.barrier();
 }
 template <Element T>
@@ -306,9 +312,11 @@ void Communicator::allgather(T const* send, T* recv, std::size_t const count) {
   auto const bytes = count * sizeof(T);
   w.post(rank_, send, bytes);
   w.barrier();
-  if (bytes)
+  if (bytes) {
+    fault::Launch const on_device;
     for (int r = 0; r < size_; ++r)
       std::memcpy(recv + static_cast<std::size_t>(r) * count, w.slot(r), bytes);
+  }
   w.barrier();
 }
 template <Element T>
@@ -322,6 +330,7 @@ void Communicator::send(T const* buf, std::size_t const count, int const dest) {
   auto const* const b = reinterpret_cast<std::byte const*>(buf);
   {
     std::lock_guard const l{w.m};
+    fault::Launch const on_device;
     w.box(rank_, dest).emplace_back(b, b + count * sizeof(T));
   }
   w.cv.notify_all();
@@ -354,7 +363,10 @@ inline void Communicator::recv_(void* const buf, std::size_t const bytes, int co
   if (msg.size() != bytes)
     throw std::runtime_error("mkn.gpu ccl: recv of " + std::to_string(bytes) + " bytes, sent " +
                              std::to_string(msg.size()));
-  if (bytes) std::memcpy(buf, msg.data(), bytes);
+  if (bytes) {
+    fault::Launch const on_device;
+    std::memcpy(buf, msg.data(), bytes);
+  }
 }
 
 inline Group::Group(Communicator&) { ++detail::groups().depth; }
@@ -382,7 +394,10 @@ inline void World::barrier() {
 inline void World::post(int const rank, void const* const p, std::size_t const bytes) {
   auto& s = slots[static_cast<std::size_t>(rank)];
   s.resize(bytes);
-  if (bytes) std::memcpy(s.data(), p, bytes);
+  if (bytes) {
+    fault::Launch const on_device;
+    std::memcpy(s.data(), p, bytes);
+  }
 }
 
 }  // namespace mkn::gpu::ccl

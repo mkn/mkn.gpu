@@ -174,6 +174,7 @@ T exclusive_scan(T const* const in, T* const out, std::size_t const n) {
   static_assert(std::is_arithmetic_v<T>, "mkn::gpu::exclusive_scan: arithmetic values");
   if (n == 0) return T{0};
 #if MKN_GPU_CPU
+  fault::Launch const on_device;
   T acc{0};
   for (std::size_t i = 0; i < n; ++i) {
     T const v = in[i];

@@ -39,6 +39,12 @@ Default         1 for CUDA when NVTX3 headers are available, else 0
 Description     profiler annotations (NVTX / roctx), see inc/mkn/gpu/trace.hpp
                    ROCM requires linking rocprofiler-sdk-roctx
 
+Key             MKN_GPU_CPU_FAULTS
+Type            bool
+Default         0
+Description     CPU backend on Linux: count the page faults a GPU would have, per trace::Range
+                   see doc/tracing/faults.md
+
 Key             MKN_CPU_DO_NOT_DEFINE_DIM3
 Type            bool
 Default         false

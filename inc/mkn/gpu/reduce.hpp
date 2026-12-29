@@ -144,6 +144,7 @@ T reduce(T const* const ptr, std::size_t const n, T const init, Op const op) {
   static_assert(std::is_trivially_copyable_v<T>, "mkn::gpu::reduce: trivially copyable values");
   if (n == 0) return init;
 #if MKN_GPU_CPU
+  fault::Launch const on_device;
   T acc = Op::template identity<T>();
   for (std::size_t i = 0; i < n; ++i) acc = op(acc, ptr[i]);
   return op(init, acc);

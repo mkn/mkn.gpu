@@ -55,6 +55,11 @@ profile:
         tst/cpu/(\w+).cpp
         tst/ccl/(\w+).cpp
 
+# the page faults a GPU would have, counted per trace::Range, see doc/tracing/faults.md
+- name: cpu_faults
+  parent: cpu
+  arg: -DMKN_GPU_CPU_FAULTS=1
+
 # ccl.hpp's tests, with NCCL / RCCL (the cpu profile runs them without)
 - name: cuda_ccl
   parent: headers

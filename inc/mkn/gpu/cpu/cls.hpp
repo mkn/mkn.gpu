@@ -77,9 +77,11 @@ struct Pointer {
   Pointer(T* _t) : t{_t} {}
 
   bool is_unregistered_ptr() const { return t == nullptr; }
-  bool is_host_ptr() const { return true; }
-  bool is_device_ptr() const { return false; }
-  bool is_managed_ptr() const { return false; }
+  // everything is host memory, but for MKN_GPU_CPU_FAULTS
+  bool is_host_ptr() const { return !kind(); }
+  bool is_device_ptr() const { return kind() == fault::Kind::DEVICE; }
+  bool is_managed_ptr() const { return kind() == fault::Kind::MANAGED; }
+  auto kind() const { return fault::kind_of(t); }
 
   T* t;
 };
@@ -98,6 +100,7 @@ void launch(F f, dim3 g, dim3 b, std::size_t /*ds*/, std::size_t /*stream*/, Arg
   blockDim = b;
   std::apply(
       [&](auto&&... params) {
+        fault::Launch const on_device;
         for (blockIdx.z = 0; blockIdx.z < g.z; ++blockIdx.z)
           for (blockIdx.y = 0; blockIdx.y < g.y; ++blockIdx.y)
             for (blockIdx.x = 0; blockIdx.x < g.x; ++blockIdx.x)

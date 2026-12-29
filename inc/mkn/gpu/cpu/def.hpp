@@ -7,6 +7,7 @@
 #include "mkn/kul/log.hpp"
 #include "mkn/kul/assert.hpp"
 #include "mkn/gpu/def.hpp"
+#include "mkn/gpu/cpu/fault.hpp"  // IWYU pragma: export
 
 #include <string>
 #include <cstddef>
@@ -144,13 +145,13 @@ std::size_t inline deviceCount() { return 1; }
 template <typename Size>
 void alloc(void*& p, Size size) {
   KLOG(TRC) << "CPU alloced: " << size;
-  MKN_GPU_ASSERT(p = std::malloc(size));
+  MKN_GPU_ASSERT(p = fault::allocate(size, fault::Kind::DEVICE));
 }
 
 template <typename T, typename Size>
 void alloc(T*& p, Size size) {
   KLOG(TRC) << "CPU alloced: " << size * sizeof(T);
-  MKN_GPU_ASSERT(p = reinterpret_cast<T*>(std::malloc(size * sizeof(T))));
+  MKN_GPU_ASSERT(p = reinterpret_cast<T*>(fault::allocate(size * sizeof(T), fault::Kind::DEVICE)));
 }
 
 template <typename T, typename Size>
@@ -162,18 +163,18 @@ void alloc_host(T*& p, Size size) {
 template <typename T, typename Size>
 void alloc_managed(T*& p, Size size) {
   KLOG(TRC) << "CPU alloced: " << size * sizeof(T);
-  MKN_GPU_ASSERT(p = reinterpret_cast<T*>(std::malloc(size * sizeof(T))));
+  MKN_GPU_ASSERT(p = reinterpret_cast<T*>(fault::allocate(size * sizeof(T), fault::Kind::MANAGED)));
 }
 
 void inline destroy(void* p) {
   KLOG(TRC);
-  std::free(p);
+  fault::deallocate(p);
 }
 
 template <typename T>
 void destroy(T* p) {
   KLOG(TRC);
-  std::free(p);
+  fault::deallocate(p);
 }
 
 template <typename T>
@@ -185,6 +186,7 @@ void destroy_host(T* p) {
 template <typename T, typename Size>
 void copy_on_device(T* dst, T const* src, Size size = 1) {
   KLOG(TRC);
+  fault::Copy const copy{dst, fault::Side::DEVICE, src, fault::Side::DEVICE, size * sizeof(T)};
   MKN_GPU_ASSERT(std::memcpy(dst, src, size * sizeof(T)));
 }
 
@@ -192,18 +194,21 @@ void copy_on_device(T* dst, T const* src, Size size = 1) {
 template <typename T, typename Size = std::size_t>
 void copy_on_device_async(T* dst, T const* src, Size size = 1) {
   KLOG(TRC);
+  fault::Copy const copy{dst, fault::Side::DEVICE, src, fault::Side::DEVICE, size * sizeof(T)};
   MKN_GPU_ASSERT(std::memcpy(dst, src, size * sizeof(T)));
 }
 
 template <typename Size>
 void send(void* p, void* t, Size size = 1) {
   KLOG(TRC);
+  fault::Copy const copy{p, fault::Side::DEVICE, t, fault::Side::HOST, size};
   MKN_GPU_ASSERT(std::memcpy(p, t, size));
 }
 
 template <typename T, typename Size>
 void send(T* p, T const* t, Size size = 1) {
   KLOG(TRC);
+  fault::Copy const copy{p, fault::Side::DEVICE, t, fault::Side::HOST, size * sizeof(T)};
   MKN_GPU_ASSERT(std::memcpy(p, t, size * sizeof(T)));
 }
 template <typename T, typename Size>
@@ -215,6 +220,7 @@ void send_async(T* p, T const* t, auto& /*stream*/, Size size = 1) {
 template <typename T, typename Size>
 void take(T const* p, T* t, Size size = 1) {
   KLOG(TRC);
+  fault::Copy const copy{t, fault::Side::HOST, p, fault::Side::DEVICE, size * sizeof(T)};
   MKN_GPU_ASSERT(std::memcpy(t, p, size * sizeof(T)));
 }
 
@@ -228,6 +234,7 @@ void take_async(T const* p, T* t, auto& /*stream*/, Size size = 1) {
 template <typename T, typename Size>
 void copy_async(T* dst, T const* src, auto& /*stream*/, Size size) {
   KLOG(TRC);
+  fault::Copy const copy{dst, {}, src, {}, size * sizeof(T)};
   MKN_GPU_ASSERT(std::memcpy(dst, src, size * sizeof(T)));
 }
 
@@ -237,13 +244,17 @@ void inline sync(std::size_t const /*stream*/) {}
 // managed memory is host memory, always accessible
 bool inline getConcurrentManagedAccess(std::size_t const /*dev*/ = 0) { return true; }
 
-// managed memory is host memory, nothing to migrate
+// managed memory is host memory, nothing to migrate (but for MKN_GPU_CPU_FAULTS)
 template <typename T, typename Size>
-void prefetch(T const* /*p*/, Size /*size*/, std::size_t const /*dev*/ = 0,
-              std::size_t const /*stream*/ = 0) {}
+void prefetch(T const* p, Size size, std::size_t const /*dev*/ = 0,
+              std::size_t const /*stream*/ = 0) {
+  fault::prefetch(p, size * sizeof(T), fault::Side::DEVICE);
+}
 
 template <typename T, typename Size>
-void prefetch_host(T const* /*p*/, Size /*size*/, std::size_t const /*stream*/ = 0) {}
+void prefetch_host(T const* p, Size size, std::size_t const /*stream*/ = 0) {
+  fault::prefetch(p, size * sizeof(T), fault::Side::HOST);
+}
 
 }  // namespace MKN_GPU_NS
 

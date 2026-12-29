@@ -38,6 +38,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //  ROCm: off by default, enable with -DMKN_GPU_TRACE=1 and link
 //        -lrocprofiler-sdk-roctx (or -lroctx64 for the legacy roctracer header)
 //
+//  CPU: with -DMKN_GPU_CPU_FAULTS=1 page faults are counted per range, see cpu/fault.hpp
+//
 //  nsys profile --trace=cuda,nvtx ./app
 //  rocprofv3 --marker-trace --kernel-trace -- ./app
 
@@ -67,7 +69,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace mkn::gpu::trace {
 
+#if MKN_GPU_CPU && MKN_GPU_CPU_FAULTS
+bool constexpr static enabled = true;
+#else
 bool constexpr static enabled = MKN_GPU_TRACE;
+#endif
 
 #if MKN_GPU_TRACE && MKN_GPU_CUDA
 
@@ -110,6 +116,14 @@ void name_stream(Stream& stream, char const* const name) {
 void inline push(char const* const name, std::int64_t const = -1) { roctxRangePush(name); }
 void inline pop() { roctxRangePop(); }
 void inline mark(char const* const name) { roctxMark(name); }
+template <typename Stream>
+void name_stream(Stream&, char const* const) {}
+
+#elif MKN_GPU_CPU && MKN_GPU_CPU_FAULTS
+
+void inline push(char const* const name, std::int64_t const = -1) { fault::push(name); }
+void inline pop() { fault::pop(); }
+void inline mark(char const* const) {}
 template <typename Stream>
 void name_stream(Stream&, char const* const) {}
 
