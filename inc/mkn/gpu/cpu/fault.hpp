@@ -374,6 +374,11 @@ void inline handler(int const sig, siginfo_t* const info, void* const context) {
     return;
   }
   auto const prev = state.previous;
+  bool const ignored = !(prev.sa_flags & SA_SIGINFO) and prev.sa_handler == SIG_IGN;
+  if (ignored and info->si_code <= 0) {  // sent, not a crash: those cannot be ignored
+    errno = err;
+    return;
+  }
   bool const has_fn =
       (prev.sa_flags & SA_SIGINFO) or (prev.sa_handler != SIG_DFL and prev.sa_handler != SIG_IGN);
   if (has_fn and !self.chaining) {
@@ -407,10 +412,14 @@ inline void* allocate(std::size_t const bytes, Kind const kind) {
   auto const side = kind == Kind::MANAGED ? Side::HOST : Side::DEVICE;
   detail::Lock const lock{s.mutex};
   s.install();
-  auto const& r =
-      s.regions.insert_or_assign(begin, detail::Region{begin, kind, std::vector<Side>(n, side)})
-          .first->second;
-  s.close_all(r, 0, n);
+  try {
+    auto const [it, _] =
+        s.regions.insert_or_assign(begin, detail::Region{begin, kind, std::vector<Side>(n, side)});
+    s.close_all(it->second, 0, n);
+  } catch (...) {  // no memory to track it with
+    munmap(p, n * s.page);
+    throw;
+  }
   return p;
 }
 
