@@ -49,7 +49,7 @@ See [inc/mkn/gpu/cpu/fault.hpp](../../inc/mkn/gpu/cpu/fault.hpp).
 
 A thread is on the device while it runs a launch. With memory protection keys (`pku` in
 `/proc/cpuinfo`) that is per thread. Without, protection is for the whole process: a host access
-made while another thread runs a launch can be missed, and the report says so.
+made while another thread runs a launch or a runtime copy can be missed, and the report says so.
 `MKN_GPU_CPU_FAULTS_PKEYS=0` in the environment turns the keys off.
 
 ## Limits

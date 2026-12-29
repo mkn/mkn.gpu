@@ -46,7 +46,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // The protection is per thread with x86 memory protection keys (pku in /proc/cpuinfo). Without
 //  them (or with MKN_GPU_CPU_FAULTS_PKEYS=0 in the environment) it is mprotect, for the whole
-//  process: host accesses made while another thread runs a launch can then be missed.
+//  process: host accesses made while another thread runs a launch or a copy can then be missed.
 
 #if !defined(MKN_GPU_CPU_FAULTS)
 #define MKN_GPU_CPU_FAULTS 0
@@ -323,7 +323,9 @@ struct State {
              std::pair{b.second.invalid, b.second.host};
     });
     os << "mkn.gpu faults, pages of " << page << " bytes"
-       << (per_thread ? "" : ", no protection keys: host faults during launches can be missed")
+       << (per_thread
+               ? ""
+               : ", no protection keys: host faults during launches and copies can be missed")
        << (whole_regions ? ", too fragmented: some faults moved a whole allocation" : "") << '\n'
        << std::setw(12) << "host" << std::setw(12) << "device" << std::setw(12) << "invalid"
        << "  range\n";
