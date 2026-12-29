@@ -63,14 +63,13 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #error "MKN_GPU_CPU_FAULTS is for Linux"
 #endif
 
-#include <signal.h>
+#include "mkn/kul/fault.hpp"
+
 #include <sys/mman.h>
-#include <ucontext.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <iomanip>
 #include <iostream>
 #include <functional>
@@ -120,34 +119,21 @@ struct Region {
 struct Thread {
   Scope* scope = nullptr;  // null: no range open
   Side side = Side::HOST;
-  bool copying = false;   // in a runtime copy, its accesses are not faults
-  bool chaining = false;  // in another SIGSEGV handler
+  bool copying = false;  // in a runtime copy, its accesses are not faults
   std::uintptr_t last = 0;
   int retries = 0;
 };
 inline thread_local constinit Thread self{};
 
-void handler(int, siginfo_t*, void*);
+bool on_fault(mkn::kul::fault::Fault const&);
 
 // the handler takes the mutex too: an application's signal handler must not run, and fault, on the
 //  thread holding it
 struct Lock {
-  explicit Lock(std::mutex& m) : mutex{m} {
-    sigset_t all;
-    sigfillset(&all);
-    sigdelset(&all, SIGSEGV);
-    pthread_sigmask(SIG_BLOCK, &all, &was);
-    mutex.lock();
-  }
-  ~Lock() {
-    mutex.unlock();
-    pthread_sigmask(SIG_SETMASK, &was, nullptr);
-  }
-  Lock(Lock const&) = delete;
-  Lock& operator=(Lock const&) = delete;
+  explicit Lock(std::mutex& m) : lock{m} {}
 
-  std::mutex& mutex;
-  sigset_t was;
+  mkn::kul::fault::SignalsBlocked blocked;
+  std::lock_guard<std::mutex> lock;
 };
 
 // never destroyed: static containers can outlive any other static. No managed or device memory is
@@ -168,20 +154,8 @@ struct State {
         for (auto const key : keys)
           if (key > 0) pkey_free(key);
     }
+    mkn::kul::fault::serve(&on_fault);
     std::atexit([] { get().report(std::cerr); });
-  }
-
-  // an application's own SIGSEGV handler may be set at any time, what isn't ours is passed to it
-  void install() {
-    struct sigaction now{};
-    sigaction(SIGSEGV, nullptr, &now);
-    if ((now.sa_flags & SA_SIGINFO) and now.sa_sigaction == &handler) return;
-    previous = now;
-    struct sigaction ours{};
-    ours.sa_sigaction = &handler;
-    ours.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigfillset(&ours.sa_mask);  // as Lock
-    sigaction(SIGSEGV, &ours, nullptr);
   }
 
   Region* find(void const* const p) {
@@ -295,7 +269,7 @@ struct State {
 
   void launching(int const change) {
     Lock const lock{mutex};
-    install();
+    mkn::kul::fault::install();  // the application may have set its own handler since
     auto const before = launches;
     launches += change;
     if (per_thread or (before > 0) == (launches > 0)) return;
@@ -348,7 +322,6 @@ struct State {
   std::map<std::uintptr_t, Region> regions;
   int launches = 0;
   bool whole_regions = false;
-  struct sigaction previous{};
 
   std::mutex scopes;  // children of every Scope
   Scope root;
@@ -357,47 +330,9 @@ struct State {
 // before main, so threads inherit the rights to the keys
 inline State& state_at_start = State::get();
 
-// running code from our memory, never executable: not a fault to serve
-bool inline executing([[maybe_unused]] void* const context) {
-#if defined(__x86_64__)
-  return static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_ERR] & 0x10;
-#else
-  return false;
-#endif
-}
-
-void inline handler(int const sig, siginfo_t* const info, void* const context) {
-  auto const err = errno;
-  auto& state = State::get();
-  if (info->si_code > 0 and !executing(context) and state.serve(info->si_addr)) {
-    errno = err;
-    return;
-  }
-  auto const prev = state.previous;
-  bool const ignored = !(prev.sa_flags & SA_SIGINFO) and prev.sa_handler == SIG_IGN;
-  if (ignored and info->si_code <= 0) {  // sent, not a crash: those cannot be ignored
-    errno = err;
-    return;
-  }
-  bool const has_fn =
-      (prev.sa_flags & SA_SIGINFO) or (prev.sa_handler != SIG_DFL and prev.sa_handler != SIG_IGN);
-  if (has_fn and !self.chaining) {
-    self.chaining = true;
-    if (prev.sa_flags & SA_RESETHAND) state.previous = {};  // SIG_DFL
-    // the signals it would have had blocked
-    sigset_t mask = static_cast<ucontext_t*>(context)->uc_sigmask;
-    sigorset(&mask, &mask, &prev.sa_mask);
-    if (!(prev.sa_flags & SA_NODEFER)) sigaddset(&mask, sig);
-    pthread_sigmask(SIG_SETMASK, &mask, nullptr);
-    if (prev.sa_flags & SA_SIGINFO)
-      prev.sa_sigaction(sig, info, context);
-    else
-      prev.sa_handler(sig);
-    self.chaining = false;
-    return;
-  }
-  signal(sig, SIG_DFL);  // a real one: it happens again, and ends the process
-  if (info->si_code <= 0) raise(sig);
+bool inline on_fault(mkn::kul::fault::Fault const& f) {
+  // our memory is never executable: running it is a crash
+  return f.access != mkn::kul::fault::Access::execute and State::get().serve(f.address);
 }
 
 }  // namespace detail
@@ -411,7 +346,7 @@ inline void* allocate(std::size_t const bytes, Kind const kind) {
   auto const begin = reinterpret_cast<std::uintptr_t>(p);
   auto const side = kind == Kind::MANAGED ? Side::HOST : Side::DEVICE;
   detail::Lock const lock{s.mutex};
-  s.install();
+  mkn::kul::fault::install();
   try {
     auto const [it, _] =
         s.regions.insert_or_assign(begin, detail::Region{begin, kind, std::vector<Side>(n, side)});
