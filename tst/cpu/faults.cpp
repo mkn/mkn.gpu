@@ -1,8 +1,7 @@
 // the faults a GPU would have, see inc/mkn/gpu/cpu/fault.hpp. Run with memory protection keys if
 //  there are any, then again without
-#if !defined(MKN_GPU_CPU_FAULTS)
+#undef MKN_GPU_CPU_FAULTS  // whatever the profile
 #define MKN_GPU_CPU_FAULTS 1
-#endif
 
 #include "mkn/gpu.hpp"
 #include "mkn/gpu/trace.hpp"
@@ -177,7 +176,7 @@ int main(int, char** argv) {
   test_report();
   if (!std::getenv("MKN_GPU_CPU_FAULTS_PKEYS") and _mkn_kul_tester.failed() == 0) {
     _mkn_kul_tester.report();
-    setenv("MKN_GPU_CPU_FAULTS_PKEYS", "0", 1);
-    execv("/proc/self/exe", argv);
+    if (setenv("MKN_GPU_CPU_FAULTS_PKEYS", "0", 1) == 0) execv("/proc/self/exe", argv);
+    MKN_KUL_TEST_CHECK(false, "no run without protection keys");
   }
 }

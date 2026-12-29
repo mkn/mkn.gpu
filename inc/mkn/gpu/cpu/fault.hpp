@@ -65,6 +65,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <signal.h>
 #include <sys/mman.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -128,6 +129,27 @@ inline thread_local constinit Thread self{};
 
 void handler(int, siginfo_t*, void*);
 
+// the handler takes the mutex too: an application's signal handler must not run, and fault, on the
+//  thread holding it
+struct Lock {
+  explicit Lock(std::mutex& m) : mutex{m} {
+    sigset_t all;
+    sigfillset(&all);
+    sigdelset(&all, SIGSEGV);
+    pthread_sigmask(SIG_BLOCK, &all, &was);
+    mutex.lock();
+  }
+  ~Lock() {
+    mutex.unlock();
+    pthread_sigmask(SIG_SETMASK, &was, nullptr);
+  }
+  Lock(Lock const&) = delete;
+  Lock& operator=(Lock const&) = delete;
+
+  std::mutex& mutex;
+  sigset_t was;
+};
+
 // never destroyed: static containers can outlive any other static. No managed or device memory is
 //  touched with a mutex held, so the handler can take them
 struct State {
@@ -142,6 +164,9 @@ struct State {
       keys[0] = pkey_alloc(0, 0);
       keys[1] = pkey_alloc(0, PKEY_DISABLE_ACCESS);  // this thread, and those it starts: the host
       per_thread = keys[0] > 0 and keys[1] > 0;
+      if (!per_thread)
+        for (auto const key : keys)
+          if (key > 0) pkey_free(key);
     }
     std::atexit([] { get().report(std::cerr); });
   }
@@ -155,7 +180,7 @@ struct State {
     struct sigaction ours{};
     ours.sa_sigaction = &handler;
     ours.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&ours.sa_mask);
+    sigfillset(&ours.sa_mask);  // as Lock
     sigaction(SIGSEGV, &ours, nullptr);
   }
 
@@ -257,6 +282,11 @@ struct State {
     });
   }
 
+  // this thread, both sides
+  void all_rights() const {
+    for (auto const key : keys) pkey_set(key, 0);
+  }
+
   void rights(Side const side) const {
     if (!per_thread) return;
     pkey_set(keys[0], side == Side::HOST ? 0 : PKEY_DISABLE_ACCESS);
@@ -264,7 +294,7 @@ struct State {
   }
 
   void launching(int const change) {
-    std::lock_guard const lock{mutex};
+    Lock const lock{mutex};
     install();
     auto const before = launches;
     launches += change;
@@ -325,18 +355,33 @@ struct State {
 // before main, so threads inherit the rights to the keys
 inline State& state_at_start = State::get();
 
+// running code from our memory, never executable: not a fault to serve
+bool inline executing([[maybe_unused]] void* const context) {
+#if defined(__x86_64__)
+  return static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_ERR] & 0x10;
+#else
+  return false;
+#endif
+}
+
 void inline handler(int const sig, siginfo_t* const info, void* const context) {
   auto const err = errno;
   auto& state = State::get();
-  if (info->si_code > 0 and state.serve(info->si_addr)) {
+  if (info->si_code > 0 and !executing(context) and state.serve(info->si_addr)) {
     errno = err;
     return;
   }
-  auto const& prev = state.previous;
+  auto const prev = state.previous;
   bool const has_fn =
       (prev.sa_flags & SA_SIGINFO) or (prev.sa_handler != SIG_DFL and prev.sa_handler != SIG_IGN);
   if (has_fn and !self.chaining) {
     self.chaining = true;
+    if (prev.sa_flags & SA_RESETHAND) state.previous = {};  // SIG_DFL
+    // the signals it would have had blocked
+    sigset_t mask = static_cast<ucontext_t*>(context)->uc_sigmask;
+    sigorset(&mask, &mask, &prev.sa_mask);
+    if (!(prev.sa_flags & SA_NODEFER)) sigaddset(&mask, sig);
+    pthread_sigmask(SIG_SETMASK, &mask, nullptr);
     if (prev.sa_flags & SA_SIGINFO)
       prev.sa_sigaction(sig, info, context);
     else
@@ -358,7 +403,7 @@ inline void* allocate(std::size_t const bytes, Kind const kind) {
   if (p == MAP_FAILED) return nullptr;
   auto const begin = reinterpret_cast<std::uintptr_t>(p);
   auto const side = kind == Kind::MANAGED ? Side::HOST : Side::DEVICE;
-  std::lock_guard const lock{s.mutex};
+  detail::Lock const lock{s.mutex};
   s.install();
   auto const& r =
       s.regions.insert_or_assign(begin, detail::Region{begin, kind, std::vector<Side>(n, side)})
@@ -370,7 +415,7 @@ inline void* allocate(std::size_t const bytes, Kind const kind) {
 inline void deallocate(void* const p) {
   auto& s = detail::State::get();
   {
-    std::lock_guard const lock{s.mutex};
+    detail::Lock const lock{s.mutex};
     if (auto const it = s.regions.find(reinterpret_cast<std::uintptr_t>(p));
         it != s.regions.end()) {
       munmap(p, it->second.side.size() * s.page);
@@ -384,7 +429,7 @@ inline void deallocate(void* const p) {
 // none: host memory
 inline std::optional<Kind> kind_of(void const* const p) {
   auto& s = detail::State::get();
-  std::lock_guard const lock{s.mutex};
+  detail::Lock const lock{s.mutex};
   auto const* const r = s.find(p);
   return r ? std::optional{r->kind} : std::nullopt;
 }
@@ -392,7 +437,7 @@ inline std::optional<Kind> kind_of(void const* const p) {
 // managed memory moved ahead of its use: no fault
 inline void prefetch(void const* const p, std::size_t const bytes, Side const side) {
   auto& s = detail::State::get();
-  std::lock_guard const lock{s.mutex};
+  detail::Lock const lock{s.mutex};
   s.settle(p, bytes, side);
 }
 
@@ -427,7 +472,11 @@ struct Copy {
       : dst{dst_}, src{src_}, bytes{bytes_}, dst_side{dst_side_}, src_side{src_side_} {
     auto& s = detail::State::get();
     detail::self.copying = true;
-    std::lock_guard const lock{s.mutex};
+    if (s.per_thread) {
+      s.all_rights();
+      return;
+    }
+    detail::Lock const lock{s.mutex};
     for (auto const* const p : {dst, src})
       s.pages(p, bytes, [&](auto const& r, auto const begin, auto const end) {
         if (!s.open(r, begin, end - begin)) s.die("mkn.gpu fault: cannot unprotect memory\n");
@@ -435,9 +484,10 @@ struct Copy {
   }
   ~Copy() {
     auto& s = detail::State::get();
-    std::lock_guard const lock{s.mutex};
+    detail::Lock const lock{s.mutex};
     s.settle(src, bytes, src_side);
     s.settle(dst, bytes, dst_side);
+    s.rights(detail::self.side);
     detail::self.copying = false;
   }
   Copy(Copy const&) = delete;
