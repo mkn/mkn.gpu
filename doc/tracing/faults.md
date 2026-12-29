@@ -62,4 +62,7 @@ made while another thread runs a launch can be missed, and the report says so.
   `EFAULT`. `prefetch_host` them first.
 - Memory touched in a very scattered order can pass the kernel's `vm.max_map_count`, then whole
   allocations move at once and the report says so.
+- Not for memory bugs: with AddressSanitizer use the `cpu` profile without this, where managed and
+  device memory are `malloc`ed and overflows in kernels are found. The two work together, but
+  overflows of managed and device memory are then missed.
 - In gdb: `handle SIGSEGV nostop noprint pass`.
