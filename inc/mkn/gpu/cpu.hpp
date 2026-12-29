@@ -56,16 +56,19 @@ namespace MKN_GPU_NS {
 
 template <typename T, typename Size>
 void fill_async(T* const p, T const val, auto& /*stream*/, Size const size) {
+  fault::Launch const on_device;
   std::fill_n(p, size, val);
 }
 
 template <typename T, typename Size = std::size_t>
 void fill_async(T* const p, T const val, Size const size = 1) {
+  fault::Launch const on_device;
   std::fill_n(p, size, val);
 }
 
 template <typename Container, typename T>
 void fill(Container& c, std::size_t const size, T const val) {
+  fault::Launch const on_device;
   std::fill(c.begin(), c.begin() + size, val);
 }
 

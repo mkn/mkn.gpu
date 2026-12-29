@@ -145,7 +145,10 @@ T reduce(T const* const ptr, std::size_t const n, T const init, Op const op) {
   if (n == 0) return init;
 #if MKN_GPU_CPU
   T acc = Op::template identity<T>();
-  for (std::size_t i = 0; i < n; ++i) acc = op(acc, ptr[i]);
+  {
+    fault::Launch const on_device;
+    for (std::size_t i = 0; i < n; ++i) acc = op(acc, ptr[i]);
+  }
   return op(init, acc);
 #else
   std::uint32_t constexpr B = detail::reduce_block_size;

@@ -31,3 +31,7 @@ rocprofv3 --marker-trace --kernel-trace --output-format csv -d out -- bin/rocm_t
 ## CUDA / HIP Graphs — [graphs.md](graphs.md)
 
 `Graph` and `GraphLauncher`: launches recorded once and replayed, the per-launch CPU cost measured with nsys.
+
+## CPU backend, page faults — [faults.md](faults.md)
+
+`-DMKN_GPU_CPU_FAULTS=1`: the host and device page faults managed memory would have, counted per `trace::Range`, no GPU needed.
